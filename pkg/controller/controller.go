@@ -74,6 +74,28 @@ type ExternalClient interface {
 // is cheap, reliable, and already answered earlier in that same function
 // (krateo-platformops/core-provider#110, #130).
 //
+// # What Exists must return when a lookup matched nothing (Diego, 2026-11-29, #137)
+//
+// A lookup that WOULD find the resource if it existed, and matched nothing, is an ANSWER: return
+// (false, nil). The runtime's confirm-the-negative window (Options.ExternalCreateRecoveryGracePeriod,
+// 2m by default) re-observes an absent answer while krateo.io/external-create-pending is young, so
+// eventual consistency is covered there and not by the handler. A lookup that can MISS an object that
+// exists is not that kind of answer and must not report absent. A lookup may answer absent only if the HANDLER DECLARES, for that kind, that ALL of these hold (never
+// inferred at runtime, never assumed because the list "succeeded"):
+//
+//  1. It is complete over the candidates: every page. A single-page listing of a paginated API does
+//     NOT qualify: an object beyond the first page reads as absent, and after the window its
+//     finalizer is released and the external resource orphaned, which is strictly worse than waiting.
+//  2. Its match identifies the object uniquely by fields that cannot change after the create. An
+//     OR-of-identifiers match, or mutable fields, does not qualify.
+//  3. The confirm window exceeds that API's worst-case listing-visibility lag.
+//
+// Otherwise the handler returns ExistenceUndetermined (wait), as before.
+//
+// An error is for a check that could not run or could not conclude: 5xx, timeout, transport, an
+// operation still in flight, Pending. See ExistenceUndetermined and ErrExistenceUnanswerable. An error
+// waits at any marker age, deletion included; only an absent ANSWER is subject to the window.
+//
 // Implement this on an ExternalClient that can answer cheaply without doing the convergence work.
 // Recovery prefers it and uses Observe only when it is absent, so this is purely additive: an
 // ExternalClient that does not implement it behaves exactly as before.
@@ -223,6 +245,38 @@ type Options struct {
 	// SIGKILLs mid-drain.
 	GracefulShutdownTimeout *time.Duration
 
+	// ExternalCreateRecoveryGracePeriod is the confirm-the-negative window of incomplete-create
+	// recovery (#137): how long after krateo.io/external-create-pending was set an existence check
+	// that ANSWERS "absent" (exists=false, nil error) is re-observed instead of believed. Within it
+	// the runtime clears nothing and acts on nothing, so an eventually-consistent API has time to show
+	// a create that did land; past it, absent is taken as true: a deleting object runs Delete and
+	// releases its finalizer, a live one has the marker cleared and the create retried.
+	//
+	// The window applies ONLY to an absent answer. An error from the check (marked
+	// ExistenceUndetermined, unmarked, or otherwise) is not an answer and waits regardless of the
+	// marker's age.
+	//
+	//   0         => the default, 2m (externalCreateRecoveryGracePeriod): behaviour is unchanged
+	//   negative  => New returns an error
+	//   above 24h => New returns an error (maxExternalCreateRecoveryGracePeriod)
+	//   otherwise => used as given, shorter or longer than the default
+	//
+	// The 2m default is the historical value and is NOT measured against any vendor's lag: a consumer
+	// must set the window from its own measurement of its API's worst-case listing-visibility lag, and
+	// the handler may report absent only under the preconditions on ExistenceUndetermined's sibling
+	// ErrExistenceUnanswerable ("When it must NOT"): complete over all pages, unique by immutable
+	// fields, window above the lag.
+	//
+	// A controller is built for one GVR, so the window is per kind: two versions of one kind are two
+	// controllers and may set different windows.
+	//
+	// What a longer window costs: a create that really never landed is retried that much later, and a
+	// deletion whose check answers absent waits that long before Delete runs and the finalizer is
+	// released. What a shorter one risks: a duplicate external resource when the API is slower to show
+	// a created one than the window. The cap exists so a unit mistake (hours for seconds) cannot park
+	// every deletion for days.
+	ExternalCreateRecoveryGracePeriod time.Duration
+
 	// TracerProvider is this controller's TracerProvider for its reconcile traces (#77). Nil, the
 	// default, reads the process default (telemetry.TracerProvider, set by SetupTracing) on every
 	// pass, so tracing configured after New still takes effect. Set it to give one controller its
@@ -267,6 +321,12 @@ func (o Options) validate() error {
 	}
 	if o.MaxRetries < 0 {
 		return fmt.Errorf("max retries must be greater than or equal to 0")
+	}
+	if o.ExternalCreateRecoveryGracePeriod < 0 {
+		return fmt.Errorf("external create recovery grace period must be greater than or equal to 0 (0 = the %s default)", externalCreateRecoveryGracePeriod)
+	}
+	if o.ExternalCreateRecoveryGracePeriod > maxExternalCreateRecoveryGracePeriod {
+		return fmt.Errorf("external create recovery grace period %s exceeds the %s maximum", o.ExternalCreateRecoveryGracePeriod, maxExternalCreateRecoveryGracePeriod)
 	}
 	return o.Ownership.validate()
 }
@@ -313,6 +373,8 @@ type Controller struct {
 	ownershipState ownershipState
 	// resyncPeriod is Options.ResyncInterval, the ceiling a handler's RecheckAfter is clamped to.
 	resyncPeriod time.Duration
+	// createRecoveryGrace is Options.ExternalCreateRecoveryGracePeriod resolved: never zero (#137).
+	createRecoveryGrace time.Duration
 	// recheckPending holds, per object, the deadline of a recheck already queued, so a burst of passes
 	// that each carry a hint queues one recheck and not one each.
 	recheckPending sync.Map
@@ -695,6 +757,11 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		gracefulShutdownTimeout = *opts.GracefulShutdownTimeout
 	}
 
+	createRecoveryGrace := opts.ExternalCreateRecoveryGracePeriod
+	if createRecoveryGrace == 0 {
+		createRecoveryGrace = externalCreateRecoveryGracePeriod
+	}
+
 	wireSaturationMetrics(opts.Metrics, opts.RateLimitGovernor)
 
 	return &Controller{
@@ -718,6 +785,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		ownership:               opts.Ownership,
 		selector:                selector,
 		resyncPeriod:            opts.ResyncInterval,
+		createRecoveryGrace:     createRecoveryGrace,
 	}, nil
 }
 

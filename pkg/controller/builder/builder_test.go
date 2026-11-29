@@ -46,6 +46,11 @@ func TestOptionSetters(t *testing.T) {
 	WithResyncInterval(42 * time.Second)(&o)
 	require.Equal(t, 42*time.Second, o.resyncInterval)
 
+	// WithExternalCreateRecoveryGracePeriod (#137): unset is 0, which the controller resolves to 2m.
+	require.Zero(t, o.externalCreateRecoveryGracePeriod)
+	WithExternalCreateRecoveryGracePeriod(30 * time.Minute)(&o)
+	require.Equal(t, 30*time.Minute, o.externalCreateRecoveryGracePeriod)
+
 	// WithMaxRetries
 	WithMaxRetries(10)(&o)
 	require.Equal(t, 10, o.maxRetries)

@@ -18,9 +18,30 @@ import "errors"
 //
 // Anything that could answer on a later pass is TRANSIENT and is ExistenceUndetermined (or an unmarked
 // error): a 5xx, a timeout, a transport failure, an asynchronous operation still in flight, a resource
-// reported Pending, a list that succeeded and matched nothing. Marking one of those unanswerable would,
-// on deletion, release the finalizer of an object whose external resource was about to become
-// checkable.
+// reported Pending. Marking one of those unanswerable would, on deletion, release the finalizer of an
+// object whose external resource was about to become checkable.
+//
+// A LOOKUP THAT MATCHED NOTHING IS NOT ON THAT LIST (Diego, 2026-11-29, #137). A lookup that WOULD
+// find the resource if it existed, and found nothing, is an ANSWER: absent (exists=false, nil error).
+// Return it as one. The runtime's confirm-the-negative window (Options.ExternalCreateRecoveryGracePeriod,
+// 2m by default) re-observes an absent answer while the create-pending marker is young, which is what
+// covers eventual consistency; past it, absent is taken as true. Turning that answer into an error
+// instead waits forever, and on deletion leaves the object undeletable until a human removes
+// krateo.io/external-create-pending (measured on a findby kind whose create response was lost).
+//
+// A lookup may answer absent only if the HANDLER DECLARES, for that kind, that ALL of these hold (never
+// inferred at runtime, never assumed because the list "succeeded"):
+//
+//  1. It is complete over the candidates: every page. A single-page listing of a paginated API does
+//     NOT qualify: an object beyond the first page reads as absent, and after the window its
+//     finalizer is released and the external resource orphaned, which is strictly worse than waiting.
+//  2. Its match identifies the object uniquely by fields that cannot change after the create. An
+//     OR-of-identifiers match, or mutable fields, does not qualify.
+//  3. The confirm window exceeds that API's worst-case listing-visibility lag.
+//
+// Otherwise the handler returns ExistenceUndetermined (wait), as before.
+// A lookup that can MISS an object that exists has a "nothing matched" that is not an answer to
+// "does it exist?", so it must not report absent.
 //
 // # What the runtime does with it (Diego, 2026-11-21, #119)
 //

@@ -18,7 +18,13 @@ import "errors"
 //	             a path parameter is sourced from status and was never recorded.
 //	             None can change without an author editing the RestDefinition.
 //	TRANSIENT    an async operation is still in flight; the resource is Pending; the read failed with
-//	             a 5xx or a timeout; a list succeeded and matched nothing.
+//	             a 5xx or a timeout.
+//
+// A list that succeeded and matched nothing is NOT here: when the lookup would have found the resource
+// had it existed, that is an ANSWER, absent (false, nil), which the runtime confirms over
+// Options.ExternalCreateRecoveryGracePeriod (Diego, 2026-11-29, #137), but ONLY when the handler
+// declares the three preconditions (every page; unique by immutable fields; window above the API's
+// listing lag). Otherwise return ExistenceUndetermined. See ErrExistenceUnanswerable.
 //
 // All sixteen arrive here as a plain error. So the opt-in belongs with the handler, which is the only
 // layer that knows which of its own refusals it just returned.

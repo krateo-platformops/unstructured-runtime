@@ -52,6 +52,9 @@ type options struct {
 	// 0 => disabled (abrupt); negative => wait forever. See controller.Options.GracefulShutdownTimeout.
 	gracefulShutdownTimeout *time.Duration
 
+	// externalCreateRecoveryGracePeriod is controller.Options.ExternalCreateRecoveryGracePeriod; 0 => the 2m default.
+	externalCreateRecoveryGracePeriod time.Duration
+
 	// tracerProvider is controller.Options.TracerProvider; nil => the process default.
 	tracerProvider trace.TracerProvider
 
@@ -119,6 +122,15 @@ func WithNamespace(ns string) func(o *options) {
 func WithGracefulShutdownTimeout(d time.Duration) func(o *options) {
 	return func(o *options) {
 		o.gracefulShutdownTimeout = &d
+	}
+}
+
+// WithExternalCreateRecoveryGracePeriod sets the confirm-the-negative window of incomplete-create
+// recovery (#137). 0 or unset => the 2m default; negative or above 24h makes Build fail. See
+// controller.Options.ExternalCreateRecoveryGracePeriod.
+func WithExternalCreateRecoveryGracePeriod(d time.Duration) func(o *options) {
+	return func(o *options) {
+		o.externalCreateRecoveryGracePeriod = d
 	}
 }
 
