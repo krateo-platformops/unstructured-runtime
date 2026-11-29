@@ -7,6 +7,7 @@ import (
 	"github.com/krateo-platformops/unstructured-runtime/pkg/ratelimit"
 	"k8s.io/client-go/util/retry"
 	"time"
+	"unicode/utf8"
 
 	"github.com/krateo-platformops/plumbing/kubeutil/event"
 	"github.com/krateo-platformops/plumbing/shortid"
@@ -2062,11 +2063,72 @@ func (c *Controller) fetch(ctx context.Context, ref objectref.ObjectRef, clean b
 	return res, err
 }
 
-// Safe record event - do not panic if obj is nil
+// maxEventMessageBytes is the longest Event message the apiserver accepts through events.k8s.io/v1,
+// which is the API plumbing's event recorder writes to (k8s.io/client-go/tools/events). It mirrors
+// NoteLengthLimit = 1024 in k8s.io/kubernetes pkg/apis/core/validation/events.go, enforced at
+// `if len(event.Message) > NoteLengthLimit` in legacyValidateEvent (v1.36.2, :184-185). Go's len is
+// BYTES, so this is a byte budget, not a character one, although the apiserver's error text says
+// "characters". A longer message is refused with a 400 and the recorder does not retry: the event is
+// lost (#136).
+const maxEventMessageBytes = 1024
+
+// eventTruncationMarkerFormat ends a clamped message and says how many bytes of it were cut.
+const eventTruncationMarkerFormat = " … [truncated %d bytes]"
+
+// clampEventMessage returns msg unchanged when it fits maxEventMessageBytes. Otherwise it keeps the
+// head of msg, cut on a UTF-8 rune boundary, and appends a marker saying how many bytes were cut; the
+// result, marker included, is at most maxEventMessageBytes. The head is what is kept because it holds
+// the runtime's own prefix and the start of the cause.
+func clampEventMessage(msg string) (string, bool) {
+	if len(msg) <= maxEventMessageBytes {
+		return msg, false
+	}
+	keep := maxEventMessageBytes
+	for {
+		for keep > 0 && !utf8.RuneStart(msg[keep]) {
+			keep--
+		}
+		marker := fmt.Sprintf(eventTruncationMarkerFormat, len(msg)-keep)
+		if keep+len(marker) <= maxEventMessageBytes {
+			return msg[:keep] + marker, true
+		}
+		// The marker's own length depends on the digits of the count, so make room for it and go
+		// round again: keep strictly shrinks, so this ends.
+		keep = maxEventMessageBytes - len(marker)
+	}
+}
+
+// eventObjectRef names obj for a log line: kind and namespace/name where it has them.
+func eventObjectRef(obj runtime.Object) string {
+	kind := obj.GetObjectKind().GroupVersionKind().Kind
+	if kind == "" {
+		kind = fmt.Sprintf("%T", obj)
+	}
+	if n, ok := obj.(interface {
+		GetNamespace() string
+		GetName() string
+	}); ok {
+		return fmt.Sprintf("%s %s/%s", kind, n.GetNamespace(), n.GetName())
+	}
+	return kind
+}
+
+// Safe record event - do not panic if obj is nil.
+//
+// The message is clamped to what the apiserver accepts BEFORE either recorder sees it, so every call
+// site is covered by construction (#136): an over-long message was refused with a 400 and lost, with
+// no retry. The full text is logged once at Warn when that happens, so nothing is lost.
 func (c *Controller) recordEvent(obj runtime.Object, e event.Event) {
 	if obj == nil {
 		c.logger.Debug("Cannot record event, object is nil")
 		return
+	}
+
+	if clamped, cut := clampEventMessage(e.Message); cut {
+		c.logger.Warn("Event message exceeds the apiserver's limit and was truncated; the full text is in this log line",
+			"object", eventObjectRef(obj), "reason", string(e.Reason), "type", string(e.Type),
+			"limitBytes", maxEventMessageBytes, "originalBytes", len(e.Message), "message", e.Message)
+		e.Message = clamped
 	}
 
 	if e.Reason == event.Reason(event.TypeNormal) {
