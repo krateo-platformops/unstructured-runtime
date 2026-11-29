@@ -59,6 +59,8 @@ const (
 	reasonCreateOutcomeUnresolved      event.Reason = "CreateOutcomeUnresolved"
 	reasonDeletionWaitsOnCreateOutcome event.Reason = "DeletionWaitsOnCreateOutcome"
 	reasonCannotObserve                event.Reason = "CannotObserveExternalResource"
+	// reasonCannotDetermineVerbs: a VerbDeclarer handler returned an error, so the pass could not decide (D8).
+	reasonCannotDetermineVerbs event.Reason = "CannotDetermineDeclaredVerbs"
 	// reasonAbsentUnderPolicy is the management policy `observe` meeting an absent external resource
 	// (#110). It is NOT reasonCannotObserve: that reason is the generic observe ERROR (a transport
 	// failure, a 5xx, a handler's "created but no identifier recorded, it may exist unreferenced"),
@@ -126,6 +128,7 @@ const (
 		" annotation, or delete this object (the external resource is then kept, not deleted)"
 	errReconcileConnect          = "connect failed"
 	errReconcileObserve          = "observe failed"
+	errReconcileDeclaredVerbs    = "cannot determine the verbs the external API declares"
 	errReconcileCreate           = "create failed"
 	errReconcileUpdate           = "update failed"
 	errReconcileDelete           = "delete failed"
@@ -646,11 +649,45 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		return nil
 	}
 
+	// THE HANDLER'S DECLARED VERBS (#110, D8), asked ONCE for this pass and object, here: after the
+	// pause short-circuit (a paused pass acts on nothing, so it has nothing to decide) and before the
+	// first decision that reads them. Every later management decision in the pass (the orphan release
+	// below, the dispatch gate, handleObserve's reporting) is made from this one answer through the
+	// context, so there is no second asker to disagree with it. A handler that is not a VerbDeclarer
+	// answers nil, which is "no verb information": today's behaviour.
+	//
+	// AN ERROR MEANS THE PASS CANNOT DECIDE, and it acts on nothing: no create, update, delete or
+	// finalizer release. It must never fall through as nil (every verb allowed) or as empty (every
+	// verb refused): either would let a handler that merely failed to look decide a deletion. Only
+	// Synced is written, as handleObserve does for a failed Observe, so a reader sees the error
+	// beside whatever Ready last said instead of nothing.
+	declared, derr := c.askDeclaredVerbs(ctx, el)
+	if derr != nil {
+		lg.Error(derr, "Cannot determine the verbs the external API declares; acting on nothing this pass")
+		c.recordEvent(el, event.Warning(reasonCannotDetermineVerbs, actionProcessEvent, derr))
+		wrapped := errors.Wrap(derr, errReconcileDeclaredVerbs)
+		if serr := setConditions(el, condition.ReconcileError(wrapped)); serr != nil {
+			lg.Error(serr, "Cannot set condition")
+			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, serr))
+		} else if _, perr := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+			Pluralizer:    c.pluralizer,
+			DynamicClient: c.dynamicClient,
+		}); perr != nil {
+			lg.Error(perr, "Cannot update status")
+			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, perr))
+		}
+		return derr
+	}
+	ctx = withDeclaredVerbs(ctx, declared)
+	mgmt := decisionFor(ctx, el)
+
 	// If managed resource has a deletion timestamp and a deletion policy of
 	// Orphan, we do not need to observe the external resource before attempting
-	// to remove finalizer.
-	if meta.WasDeleted(el) && !meta.ManagementDecision(el).May(managementpolicy.Delete) {
+	// to remove finalizer. The same release serves a verb the API does not declare (D8): the
+	// external resource is kept, and Why(Delete) says whose decision that was.
+	if meta.WasDeleted(el) && !mgmt.May(managementpolicy.Delete) {
 		log := lg.WithValues("deletion-timestamp", el.GetDeletionTimestamp())
+		deleteNotDeclared := mgmt.Why(managementpolicy.Delete) == managementpolicy.NotDeclared
 
 		if slices.Contains(el.GetFinalizers(), finalizerName) {
 			meta.RemoveFinalizer(el, finalizerName)
@@ -664,6 +701,10 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 				return err
 			}
 			tracePassFrom(ctx).forget() // the finalizer is gone, and the memo entry with it (#77)
+			if deleteNotDeclared {
+				// Once, with the release: a pass that finds the finalizer already gone has nothing to say.
+				c.recordEvent(el, event.Warning(event.Reason(managementpolicy.EventDeleteNotDeclared), actionDeleteExternalResource, errors.New(deleteNotDeclaredMessage)))
+			}
 		}
 		// The policy is "do not touch the external resource", so this pass is DONE. Without this
 		// return, execution falls through to the dispatch below with WasDeleted(el) still true —
@@ -1060,7 +1101,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 	// marked ObservedExisting, which runs. Measured before this: under "observe,update" an Update
 	// event on an absent resource called the handler's Update once (provider-runtime found the same
 	// shape on its side, provider-runtime#115).
-	if d := meta.ManagementDecision(el); (evt.EventType == ctrlevent.Create && !d.May(managementpolicy.Create)) ||
+	if d := decisionFor(ctx, el); (evt.EventType == ctrlevent.Create && !d.May(managementpolicy.Create)) ||
 		(evt.EventType == ctrlevent.Update && !d.May(managementpolicy.Update)) ||
 		(evt.EventType == ctrlevent.Update && !d.May(managementpolicy.Create) && !evt.ObservedExisting) {
 		lg.Debug("Dispatching as Observe: the management policy does not allow this verb, or withholds create and the resource has not been observed to exist",
@@ -1449,12 +1490,16 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef)
 	//   - absent, create not allowed (`observe-delete`): nothing is created, the pass succeeds.
 	//   - drifted, update not allowed (`observe`, `observe-delete`): nothing is updated, the pass
 	//     succeeds (provider-runtime: "Skipping update due to managementPolicies").
-	decision := meta.ManagementDecision(el)
+	decision := decisionFor(ctx, el)
 	createWithheld := !observation.ResourceExists && !decision.May(managementpolicy.Create)
 	updateWithheld := observation.ResourceExists && !observation.ResourceUpToDate && !decision.May(managementpolicy.Update)
+	// A verb the API does not declare (D8). Why names NotDeclared AHEAD of ByPolicy, so when the
+	// annotation also forbids the verb the report is still the one only the API's author can fix.
+	createNotDeclared := createWithheld && decision.Why(managementpolicy.Create) == managementpolicy.NotDeclared
+	updateNotDeclared := updateWithheld && decision.Why(managementpolicy.Update) == managementpolicy.NotDeclared
 	onlyObserve := !decision.Policy.Allows(managementpolicy.Create) && !decision.Policy.Allows(managementpolicy.Update) && !decision.Policy.Allows(managementpolicy.Delete)
 
-	if !observation.ResourceExists && onlyObserve {
+	if !observation.ResourceExists && onlyObserve && !createNotDeclared {
 		persistHandlerConditions()
 		passErr := errors.Wrap(errors.New(errExternalResourceNotExist), errReconcileObserve)
 		c.recordEvent(el, event.Warning(reasonAbsentUnderPolicy, actionObserveExternalResource, passErr))
@@ -1525,6 +1570,17 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef)
 				return err
 			}
 		}
+		switch {
+		case createNotDeclared:
+			err = setConditions(el, condition.CreateNotDeclared(createNotDeclaredMessage))
+		case updateNotDeclared:
+			err = setConditions(el, condition.UpdateNotDeclared(updateNotDeclaredMessage))
+		}
+		if err != nil {
+			log.Error(err, "Cannot set condition")
+			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
+			return err
+		}
 		el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
@@ -1535,6 +1591,10 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef)
 			return err
 		}
 		switch {
+		case createNotDeclared:
+			log.Info("External resource does not exist, and the external API declares no create verb; nothing created")
+		case updateNotDeclared:
+			log.Info("External resource is not up to date, and the external API declares no update verb; nothing updated")
 		case createWithheld:
 			log.Info("External resource does not exist, and the management policy does not allow create; nothing created", "policy", el.GetAnnotations()[meta.AnnotationKeyManagementPolicy])
 		case updateWithheld:

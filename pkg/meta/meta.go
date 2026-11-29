@@ -394,10 +394,20 @@ func IsVerbose(o metav1.Object) bool {
 // managementpolicy package, the one definition both runtimes share (#110, D9). The worker consults
 // it; nothing in this runtime parses either annotation itself.
 //
-// It reads no declared verbs (D8): a handler that declares its API's verbs is a later step, and nil
-// means "no verb information", so the policy alone decides, as before.
+// It reads no declared verbs: nil means "no verb information", so the policy alone decides. The
+// worker does not call this for a pass; it calls ManagementDecisionFor with the handler's declared
+// verbs (D8), and this is ManagementDecisionFor(o, nil) for the deprecated wrappers below.
 func ManagementDecision(o metav1.Object) managementpolicy.Decision {
-	return managementpolicy.For(o.GetAnnotations(), nil)
+	return ManagementDecisionFor(o, nil)
+}
+
+// ManagementDecisionFor is ManagementDecision with the verbs the handler's API declares (#110, D8),
+// the one place the declared set meets the annotations: plumbing's managementpolicy.For. nil means
+// the handler gave no verb information; a non-nil empty set means it declares none (every write is
+// NotDeclared). A verb the API does not declare is withheld whatever the annotations say, and
+// Decision.Why(verb) reports it as NotDeclared ahead of ByPolicy and ByDeletionPolicy.
+func ManagementDecisionFor(o metav1.Object, declared []managementpolicy.Verb) managementpolicy.Decision {
+	return managementpolicy.For(o.GetAnnotations(), declared)
 }
 
 // IsActionAllowed determines if action is allowed to be performed on Object.

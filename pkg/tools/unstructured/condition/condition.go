@@ -423,6 +423,33 @@ func DeletionPolicyInvalid(message string) metav1.Condition {
 	}
 }
 
+// CreateNotDeclared is Ready=False/CreateNotDeclared (#110, D8): the external resource is absent and
+// the handler's API declares no create verb, so nothing can create it, whatever the object's
+// krateo.io/management-policy says. Verdict failed: only the API's author can change it. The
+// reason literal is plumbing managementpolicy's, shared with provider-runtime.
+func CreateNotDeclared(message string) metav1.Condition {
+	return metav1.Condition{
+		Type:               TypeReady,
+		Status:             metav1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             managementpolicy.ReasonCreateNotDeclared,
+		Message:            message,
+	}
+}
+
+// UpdateNotDeclared is Ready=True/UpdateNotDeclared (#110, D8): the external resource exists and
+// works, but it has drifted and the handler's API declares no update verb, so the drift is not
+// corrected. Status stays True: nothing is broken, a correction is simply not available.
+func UpdateNotDeclared(message string) metav1.Condition {
+	return metav1.Condition{
+		Type:               TypeReady,
+		Status:             metav1.ConditionTrue,
+		LastTransitionTime: metav1.Now(),
+		Reason:             managementpolicy.ReasonUpdateNotDeclared,
+		Message:            message,
+	}
+}
+
 // ReconcileDeferred returns the Synced condition for a pass the runtime chose not to make, because
 // key's endpoint expressed a rate limit.
 //
