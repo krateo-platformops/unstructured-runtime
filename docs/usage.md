@@ -187,6 +187,25 @@ handler, which alone can tell "verified gone" from "could not determine", decide
 finalizer goes. This is unstructured-runtime's contract (Diego, 2026-11-21, #110); provider-runtime
 instead removes the finalizer without a `Delete`.
 
+### Declaring the API's verbs: `VerbDeclarer` (#110, D8)
+
+A handler may also implement `VerbDeclarer.DeclaredVerbs(ctx, obj)`, returning the verbs its API
+supports. The runtime intersects them with the object's `krateo.io/management-policy` itself, asking
+once per pass per object. `nil` (or not implementing the interface) means "no verb information": the
+policy alone decides, as before. A non-nil empty set declares none. An error means the pass cannot
+decide: it is returned and nothing acts.
+
+A verb the API does not declare is withheld whatever the annotation says, and reported by the verb
+(plumbing `managementpolicy`'s literals; not-declared wins over the by-policy reasons):
+
+| state | report |
+|---|---|
+| absent, create not declared | `Ready=False/CreateNotDeclared`, Synced=True, nothing created |
+| drifted, update not declared | `Ready=True/UpdateNotDeclared`, Synced=True, nothing updated |
+| deleting, delete not declared | external resource kept, Warning event `DeleteNotDeclared`, finalizer released |
+
+Only the API's author can change these, by declaring the verb; the annotation cannot.
+
 ## Who consumes it
 
 Krateo's `composition-dynamic-controller` (the per-CompositionDefinition
