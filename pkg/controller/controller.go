@@ -277,6 +277,31 @@ type Options struct {
 	// every deletion for days.
 	ExternalCreateRecoveryGracePeriod time.Duration
 
+	// CreateOutcomeUnresolvedAfter is how long krateo.io/external-create-pending may stay unanswered
+	// (its own timestamp is the clock) before a non-deleting object's Ready=False/CreateOutcomeUnknown
+	// escalates to Ready=False/CreateOutcomeUnresolved (#140): a message that states the marker's age,
+	// says a "no match" is not proof of absence, and gives both ways out, instead of one that promises
+	// to clear by itself. One Warning event is recorded on the transition.
+	//
+	// It applies to an existence check that ERRORS (marked ExistenceUndetermined, or unmarked). An
+	// answer ends the state whatever the age, and a check marked ExistenceUnanswerable keeps its own
+	// message (#119). A deleting object is NOT subject to the bound: Ready=False/
+	// DeletionWaitsOnCreateOutcome is set on the first pass that sees the deletionTimestamp while the
+	// marker is unanswered. Neither report changes the marker, the existence-check precedence or the
+	// create/recovery behaviour, and neither releases a finalizer.
+	//
+	//   0         => the default, 15m (createOutcomeUnresolvedAfter)
+	//   negative  => New returns an error
+	//   above 24h => New returns an error (maxCreateOutcomeUnresolvedAfter)
+	//   otherwise => used as given
+	//
+	// The 15m default is NOT measured against any vendor: it is a first value (five resync intervals at
+	// the 3m default), chosen to be well past the 2m confirm-the-negative window and short enough to be
+	// seen. Set it from your own API's worst-case time to answer. The 24h cap, the same as
+	// ExternalCreateRecoveryGracePeriod's, exists so a unit mistake cannot turn the escalation off for days.
+	// It is per controller, hence per kind.
+	CreateOutcomeUnresolvedAfter time.Duration
+
 	// TracerProvider is this controller's TracerProvider for its reconcile traces (#77). Nil, the
 	// default, reads the process default (telemetry.TracerProvider, set by SetupTracing) on every
 	// pass, so tracing configured after New still takes effect. Set it to give one controller its
@@ -328,6 +353,12 @@ func (o Options) validate() error {
 	if o.ExternalCreateRecoveryGracePeriod > maxExternalCreateRecoveryGracePeriod {
 		return fmt.Errorf("external create recovery grace period %s exceeds the %s maximum", o.ExternalCreateRecoveryGracePeriod, maxExternalCreateRecoveryGracePeriod)
 	}
+	if o.CreateOutcomeUnresolvedAfter < 0 {
+		return fmt.Errorf("create outcome unresolved bound must be greater than or equal to 0 (0 = the %s default)", createOutcomeUnresolvedAfter)
+	}
+	if o.CreateOutcomeUnresolvedAfter > maxCreateOutcomeUnresolvedAfter {
+		return fmt.Errorf("create outcome unresolved bound %s exceeds the %s maximum", o.CreateOutcomeUnresolvedAfter, maxCreateOutcomeUnresolvedAfter)
+	}
 	return o.Ownership.validate()
 }
 
@@ -375,6 +406,8 @@ type Controller struct {
 	resyncPeriod time.Duration
 	// createRecoveryGrace is Options.ExternalCreateRecoveryGracePeriod resolved: never zero (#137).
 	createRecoveryGrace time.Duration
+	// createOutcomeUnresolvedAfter is Options.CreateOutcomeUnresolvedAfter resolved: never zero (#140).
+	createOutcomeUnresolvedAfter time.Duration
 	// recheckPending holds, per object, the deadline of a recheck already queued, so a burst of passes
 	// that each carry a hint queues one recheck and not one each.
 	recheckPending sync.Map
@@ -762,6 +795,11 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		createRecoveryGrace = externalCreateRecoveryGracePeriod
 	}
 
+	unresolvedAfter := opts.CreateOutcomeUnresolvedAfter
+	if unresolvedAfter == 0 {
+		unresolvedAfter = createOutcomeUnresolvedAfter
+	}
+
 	wireSaturationMetrics(opts.Metrics, opts.RateLimitGovernor)
 
 	return &Controller{
@@ -786,6 +824,8 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		selector:                selector,
 		resyncPeriod:            opts.ResyncInterval,
 		createRecoveryGrace:     createRecoveryGrace,
+
+		createOutcomeUnresolvedAfter: unresolvedAfter,
 	}, nil
 }
 

@@ -52,6 +52,8 @@ type options struct {
 	// 0 => disabled (abrupt); negative => wait forever. See controller.Options.GracefulShutdownTimeout.
 	gracefulShutdownTimeout *time.Duration
 
+	// createOutcomeUnresolvedAfter is controller.Options.CreateOutcomeUnresolvedAfter; 0 => the 15m default.
+	createOutcomeUnresolvedAfter time.Duration
 	// externalCreateRecoveryGracePeriod is controller.Options.ExternalCreateRecoveryGracePeriod; 0 => the 2m default.
 	externalCreateRecoveryGracePeriod time.Duration
 
@@ -131,6 +133,15 @@ func WithGracefulShutdownTimeout(d time.Duration) func(o *options) {
 func WithExternalCreateRecoveryGracePeriod(d time.Duration) func(o *options) {
 	return func(o *options) {
 		o.externalCreateRecoveryGracePeriod = d
+	}
+}
+
+// WithCreateOutcomeUnresolvedAfter sets how long an unanswered krateo.io/external-create-pending may
+// last before CreateOutcomeUnknown escalates to CreateOutcomeUnresolved (#140). 0 or unset => the 15m
+// default; negative or above 24h makes Build fail. See controller.Options.CreateOutcomeUnresolvedAfter.
+func WithCreateOutcomeUnresolvedAfter(d time.Duration) func(o *options) {
+	return func(o *options) {
+		o.createOutcomeUnresolvedAfter = d
 	}
 }
 

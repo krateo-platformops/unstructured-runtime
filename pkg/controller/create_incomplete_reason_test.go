@@ -56,7 +56,7 @@ func TestCreateIncomplete_ConditionCarriesTheReason(t *testing.T) {
 	ctrl.externalClient = &fakeExternalClient{ObserveErr: errors.New(reason)}
 
 	obj := createTestUnstructured("incomplete-reason", opts.Namespace)
-	meta.SetExternalCreatePending(obj, time.Now().Add(-24*time.Hour)) // past the grace period
+	meta.SetExternalCreatePending(obj, time.Now().Add(-5*time.Minute)) // past the 2m grace period, inside the 15m CreateOutcomeUnresolvedAfter bound (#140)
 	created, err := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).
 		Create(context.TODO(), obj, metav1.CreateOptions{})
 	require.NoError(t, err)

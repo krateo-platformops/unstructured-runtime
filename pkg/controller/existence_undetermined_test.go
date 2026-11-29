@@ -80,7 +80,7 @@ func TestExistenceUndetermined_MarkedRefusalIsCreatingAndRequeues(t *testing.T) 
 	ctrl.externalClient = &fakeExternalClient{ObserveErr: ExistenceUndetermined(errors.New(cause))}
 
 	obj := createTestUnstructured("undetermined", opts.Namespace)
-	pendingAt := time.Now().Add(-24 * time.Hour) // past the grace period, as the sibling test does
+	pendingAt := time.Now().Add(-5 * time.Minute) // past the 2m grace, inside the 15m escalation bound (#140)
 	meta.SetExternalCreatePending(obj, pendingAt)
 	created, cerr := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).
 		Create(context.TODO(), obj, metav1.CreateOptions{})
@@ -206,7 +206,7 @@ func TestExistenceUndetermined_UnmarkedIsUnchanged(t *testing.T) {
 	ctrl.externalClient = &fakeExternalClient{ObserveErr: errors.New(cause)} // NOT marked
 
 	obj := createTestUnstructured("unmarked", opts.Namespace)
-	meta.SetExternalCreatePending(obj, time.Now().Add(-24*time.Hour))
+	meta.SetExternalCreatePending(obj, time.Now().Add(-5*time.Minute)) // inside the 15m escalation bound (#140)
 	created, cerr := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).
 		Create(context.TODO(), obj, metav1.CreateOptions{})
 	require.NoError(t, cerr)
