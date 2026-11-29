@@ -64,6 +64,20 @@ const (
 	// the external state, removes the marker; a permanent cause (a kind with no read verb, say)
 	// needs the human.
 	ReasonCreateOutcomeUnknown string = "CreateOutcomeUnknown"
+	// ReasonCreateOutcomeUnresolved (#140): ReasonCreateOutcomeUnknown that has outlasted
+	// Options.CreateOutcomeUnresolvedAfter, measured from the krateo.io/external-create-pending
+	// marker's own timestamp. The existence check has had that long to answer and has not. Unlike
+	// CreateOutcomeUnknown it makes NO promise that the state clears by itself: its message states the
+	// marker's age, says a "no match" is not proof of absence (the API may compare identifiers
+	// differently, e.g. case or normalisation), and gives both ways out. It clears when a check
+	// answers, or when a human acts. The cdc reads it as failed, like CreateOutcomeUnknown.
+	ReasonCreateOutcomeUnresolved string = "CreateOutcomeUnresolved"
+	// ReasonDeletionWaitsOnCreateOutcome (#140): the object is being deleted (deletionTimestamp set)
+	// while its krateo.io/external-create-pending marker is still unanswered, so the finalizer is held.
+	// Set on the first pass that sees both, with no bound: a delete is the moment an operator is
+	// watching, and measured, Ready did not change during a blocked delete in any of three cases. The
+	// runtime NEVER releases a finalizer because of this report. Verdict: failed.
+	ReasonDeletionWaitsOnCreateOutcome string = "DeletionWaitsOnCreateOutcome"
 )
 
 // Reasons a resource is or is not synced.
@@ -206,6 +220,30 @@ func CreateOutcomeUnknown(message string) metav1.Condition {
 		Status:             metav1.ConditionFalse,
 		LastTransitionTime: metav1.Now(),
 		Reason:             ReasonCreateOutcomeUnknown,
+		Message:            message,
+	}
+}
+
+// CreateOutcomeUnresolved is Ready=False/CreateOutcomeUnresolved with message: see
+// ReasonCreateOutcomeUnresolved.
+func CreateOutcomeUnresolved(message string) metav1.Condition {
+	return metav1.Condition{
+		Type:               TypeReady,
+		Status:             metav1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             ReasonCreateOutcomeUnresolved,
+		Message:            message,
+	}
+}
+
+// DeletionWaitsOnCreateOutcome is Ready=False/DeletionWaitsOnCreateOutcome with message: see
+// ReasonDeletionWaitsOnCreateOutcome.
+func DeletionWaitsOnCreateOutcome(message string) metav1.Condition {
+	return metav1.Condition{
+		Type:               TypeReady,
+		Status:             metav1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             ReasonDeletionWaitsOnCreateOutcome,
 		Message:            message,
 	}
 }

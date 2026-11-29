@@ -66,7 +66,7 @@ func unanswerablePass(t *testing.T, name string, deleting bool, client *existenc
 	ctrl.externalClient = client
 
 	obj := createTestUnstructured(name, opts.Namespace)
-	meta.SetExternalCreatePending(obj, time.Now().Add(-24*time.Hour)) // past the recovery grace
+	meta.SetExternalCreatePending(obj, time.Now().Add(-5*time.Minute)) // past the recovery grace, inside the 15m escalation bound (#140)
 	// A second finalizer keeps a deleting object readable after ours is removed: the fake client does
 	// not reap, which is what lets "our finalizer was released" be asserted at all.
 	obj.SetFinalizers([]string{finalizerName, "test.example.org/hold"})

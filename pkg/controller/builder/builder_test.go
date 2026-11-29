@@ -51,6 +51,11 @@ func TestOptionSetters(t *testing.T) {
 	WithExternalCreateRecoveryGracePeriod(30 * time.Minute)(&o)
 	require.Equal(t, 30*time.Minute, o.externalCreateRecoveryGracePeriod)
 
+	// WithCreateOutcomeUnresolvedAfter (#140): unset is 0, which the controller resolves to 15m.
+	require.Zero(t, o.createOutcomeUnresolvedAfter)
+	WithCreateOutcomeUnresolvedAfter(40 * time.Minute)(&o)
+	require.Equal(t, 40*time.Minute, o.createOutcomeUnresolvedAfter)
+
 	// WithMaxRetries
 	WithMaxRetries(10)(&o)
 	require.Equal(t, 10, o.maxRetries)

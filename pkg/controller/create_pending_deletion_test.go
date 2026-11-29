@@ -103,10 +103,17 @@ func TestCreatePendingClearsByItselfOnceExistenceAnswers(t *testing.T) {
 			require.Zero(t, ec.observes.Load(), "Observe ran while the create outcome was unknown")
 			require.True(t, meta.ExternalCreateIncomplete(got), "the create-pending mark was cleared without an answer")
 			require.True(t, slices.Contains(got.GetFinalizers(), finalizerName), "the finalizer was released without an answer")
-			ready := unstructuredtools.GetCondition(got, condition.TypeReady, condition.ReasonCreateOutcomeUnknown)
-			require.NotNil(t, ready, "Ready must be False/CreateOutcomeUnknown")
-			require.Contains(t, ready.Message, "deletion both wait")
-			require.Contains(t, ready.Message, "clearing by itself")
+			if tc.deleting {
+				// #140: a delete reports its own reason at once, at any marker age.
+				ready := unstructuredtools.GetCondition(got, condition.TypeReady, condition.ReasonDeletionWaitsOnCreateOutcome)
+				require.NotNil(t, ready, "Ready must be False/DeletionWaitsOnCreateOutcome while a delete waits")
+				require.Contains(t, ready.Message, "deletion is blocked")
+			} else {
+				ready := unstructuredtools.GetCondition(got, condition.TypeReady, condition.ReasonCreateOutcomeUnknown)
+				require.NotNil(t, ready, "Ready must be False/CreateOutcomeUnknown")
+				require.Contains(t, ready.Message, "deletion both wait")
+				require.Contains(t, ready.Message, "clearing by itself")
+			}
 
 			// Pass 2, the next resync. The test edits nothing: only the check's answer changed.
 			ec.answered.Store(tc.answers)

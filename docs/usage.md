@@ -103,6 +103,27 @@ recorders, pluralizer, no-op logger, disabled metrics server); every knob is a
       delete` hung on such an object for ever.
   - **unmarked**, the default: `False/CreateOutcomeUnknown`, waiting until the
     check answers, on reconcile and on delete alike.
+  - **an unanswered check does not wait unreported** (since #140), for the
+    marked-transient and the unmarked kinds alike (not the permanent one above):
+    - Not being deleted, once `krateo.io/external-create-pending` is older than
+      `Options.CreateOutcomeUnresolvedAfter` (default 15m, not measured against
+      any vendor; 0 means the default; negative or above 24h is refused; builder:
+      `WithCreateOutcomeUnresolvedAfter`): `Ready=False/CreateOutcomeUnresolved`.
+      Its message states the marker's age, says a "no match" is not proof of
+      absence (the API may compare identifiers differently, for example by case or
+      normalisation), and gives both ways out: correct the object's identifier if
+      the resource exists under another form, or, once verified absent, remove the
+      annotation (which enqueues a create). It promises no self-clearing.
+    - Being deleted, on the first pass that sees the `deletionTimestamp`, at any
+      marker age: `Ready=False/DeletionWaitsOnCreateOutcome`, with the same ways
+      out. The finalizer is **never** released because of this report.
+    - One Warning event (same reason name) and one Info log line per transition
+      (`create outcome escalated` / `deletion waiting on create outcome`, keys
+      `object`, `reason`, `pendingSince`, `pendingAge`, `bound`). Repeats of an
+      unchanged event show as `series.count`. Both reasons are `failed` for a
+      consumer; neither changes the marker or what the runtime does.
+    - The check answering (exists or absent) ends both; Ready on the resumed pass
+      is the handler's, as always.
 
 ## Operating a resource under this runtime
 

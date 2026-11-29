@@ -51,7 +51,14 @@ const (
 	// resource, if any, is kept. An event and not a condition: the object is going away with it.
 	reasonKeptExistenceUnanswerable event.Reason = "ExternalResourceKeptExistenceUnanswerable"
 	reasonCannotResolveRefs         event.Reason = "CannotResolveResourceReferences"
-	reasonCannotObserve             event.Reason = "CannotObserveExternalResource"
+	// reasonCreateOutcomeUnresolved and reasonDeletionWaitsOnCreateOutcome (#140): one Warning per
+	// TRANSITION into the Ready reason of the same name, not per pass. Same strings as the condition
+	// reasons so a harness correlates them; distinct from reasonCreateOutcomePending (the transient
+	// stream) and reasonCannotInitialize, so each is its own throttled-recorder stream and the first
+	// event of a transition is never suppressed by an earlier, different one.
+	reasonCreateOutcomeUnresolved      event.Reason = "CreateOutcomeUnresolved"
+	reasonDeletionWaitsOnCreateOutcome event.Reason = "DeletionWaitsOnCreateOutcome"
+	reasonCannotObserve                event.Reason = "CannotObserveExternalResource"
 	// reasonAbsentUnderPolicy is the management policy `observe` meeting an absent external resource
 	// (#110). It is NOT reasonCannotObserve: that reason is the generic observe ERROR (a transport
 	// failure, a 5xx, a handler's "created but no identifier recorded, it may exist unreferenced"),
@@ -827,6 +834,9 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 				// destructive intervention this branch exists to avoid, and putting it in the message for
 				// a refusal the handler just called transient would instruct an operator to cause the
 				// duplicate. The correct instruction here is to do nothing, so the text asks for nothing.
+				if handled, eerr := c.escalateCreateOutcome(ctx, el, obsErr, fmt.Errorf("%s: %w", errCreatePendingUndetermined, obsErr), lg); handled {
+					return eerr
+				}
 				wrapped := fmt.Errorf("%s: %w", errCreatePendingUndetermined, obsErr)
 				lg.Info("Existence is undetermined on this pass and the handler declared it transient; "+
 					"requeueing rather than reporting an unknown create outcome", "error", obsErr.Error())
@@ -890,6 +900,11 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 					return perr
 				}
 				return nil
+			}
+			// #140: the unmarked refusal escalates the same way (after the bound, or at once while
+			// deleting), and keeps its own return (nil: the resync re-checks).
+			if handled, eerr := c.escalateCreateOutcome(ctx, el, obsErr, nil, lg); handled {
+				return eerr
 			}
 			wrapped := fmt.Errorf("%s: %w", errCreateIncomplete, obsErr)
 			lg.Warn(errCreateIncomplete, "error", obsErr.Error())
