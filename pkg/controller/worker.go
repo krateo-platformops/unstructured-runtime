@@ -1053,8 +1053,22 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		// (oasgen-provider#676). Observe instead: it sees the resource and updates it if it
 		// drifted. A recovery that found the resource absent (pending removed after the grace
 		// period) still dispatches the Create, because then it is needed.
-		if resourceExists && evt.EventType == ctrlevent.Create {
-			lg.Debug("Dispatching the recovered Create as Observe: the resource exists")
+		//
+		// A recovered UPDATE is converted for the same reason, and a different cost (#144). A spec
+		// change made while create-pending is set is an Update event; the recovery stamps
+		// external-create-succeeded, and dispatching the Update in this same pass runs it before any
+		// Observe has let the handler record the resource's identifier. A handler whose Update needs
+		// that identifier (rest-dynamic-controller: a path parameter taken from status) refuses
+		// client-side on every retry until the next periodic resync: measured 6 failures over ~30 s,
+		// then adoption only at the resync 139 s later. Observe-then-Update keeps the intent: an
+		// Observe that finds the resource existing and not up to date persists the handler's
+		// conditions and enqueues an Update follow-up (ObservedExisting, handleObserve), so the spec
+		// change is still applied, with the handler's observation recorded first. If the Observe
+		// finds no drift there is nothing to update. A recovered Delete is deliberately not
+		// converted: an Observe would not delete.
+		if resourceExists && (evt.EventType == ctrlevent.Create || evt.EventType == ctrlevent.Update) {
+			// "Create" keeps the exact text consumers already grep for.
+			lg.Debug(fmt.Sprintf("Dispatching the recovered %s as Observe: the resource exists", evt.EventType))
 			evt.EventType = ctrlevent.Observe
 		}
 	}
