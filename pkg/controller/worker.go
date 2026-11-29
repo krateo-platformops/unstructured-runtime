@@ -134,7 +134,15 @@ const (
 // incomplete-create recovery keeps waiting for the resource to become observable before it
 // concludes the create never landed and recreates. It guards against duplicating a resource that
 // DID get created but is not yet visible in an eventually-consistent external API.
+//
+// This is the DEFAULT. A controller's window is Options.ExternalCreateRecoveryGracePeriod, resolved
+// into Controller.createRecoveryGrace; the decision path reads that, never this (#137).
 const externalCreateRecoveryGracePeriod = 2 * time.Minute
+
+// maxExternalCreateRecoveryGracePeriod is the longest Options.ExternalCreateRecoveryGracePeriod New
+// accepts. A deletion waits out the window before Delete runs, so an unbounded value is an
+// undeletable object by configuration.
+const maxExternalCreateRecoveryGracePeriod = 24 * time.Hour
 
 // externalCreateRecoveryReobserveInterval is how soon to re-observe while still within the grace
 // period. A var (not const) only so tests can drive the requeue without a real delay.
@@ -931,7 +939,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 
 		if resourceExists {
 			mutate = func(o *unstructured.Unstructured) { meta.SetExternalCreateSucceeded(o, time.Now()) }
-		} else if meta.ExternalCreatePendingDuring(el, externalCreateRecoveryGracePeriod) {
+		} else if meta.ExternalCreatePendingDuring(el, c.createRecoveryGrace) {
 			// Confirm-the-negative before recreating: an external Create that DID land may not yet be
 			// visible in an eventually-consistent external API. While the create attempt is still
 			// within the recovery grace period, DO NOT clear the pending marker or recreate (that
@@ -940,7 +948,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			// still-absent resource treated as a genuine miss to be recreated.
 			lg.Info("incomplete external create: resource not yet observed, waiting out recovery grace period before recreating",
 				"pendingAge", time.Since(meta.GetExternalCreatePending(el)).String(),
-				"gracePeriod", externalCreateRecoveryGracePeriod.String())
+				"gracePeriod", c.createRecoveryGrace.String())
 			// LowPriority: this is a patient background re-observe, not a user-urgent event — it must
 			// not crowd out genuine user Update/Delete work during a mass restart-mid-create.
 			//
