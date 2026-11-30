@@ -2220,7 +2220,11 @@ func (c *Controller) recordEvent(obj runtime.Object, e event.Event) {
 		e.Message = clamped
 	}
 
-	if e.Reason == event.Reason(event.TypeNormal) {
+	// A Normal event is published every time; everything else goes through the throttled recorder,
+	// which suppresses a repeat with an unchanged message (#141). The route is chosen by the event's
+	// TYPE: this once compared the REASON with "Normal", which no real reason equals, so every event
+	// was throttled.
+	if e.Type == event.TypeNormal {
 		c.recorder.Event(obj, e)
 		return
 	}
