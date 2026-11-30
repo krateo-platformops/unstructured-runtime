@@ -1184,7 +1184,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		c.recordMetric(evt, "delete", err)
 		return err
 	default:
-		err = c.handleObserve(ctx, evt.ObjectRef)
+		err = c.handleObserve(ctx, evt.ObjectRef, evt.PostWrite)
 		c.recordMetric(evt, "observe", err)
 		return err
 	}
@@ -1311,7 +1311,9 @@ func pausedAlreadyRecorded(el *unstructured.Unstructured) bool {
 		deferralAlreadyRecorded(el, condition.ReadyPaused())
 }
 
-func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef) (retErr error) {
+// handleObserve runs one Observe pass. postWrite is true for the confirmation Observe queued after a successful Create or Update (#155),
+// which never dispatches a Create or Update of its own.
+func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef, postWrite bool) (retErr error) {
 	log := contextutils.Logger(ctx).WithValues("event", "observe").WithValues("traceId", contextutils.TraceId(ctx, false))
 
 	if c.externalClient == nil {
@@ -1564,6 +1566,17 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef)
 		return passErr
 	}
 
+	// A CONFIRMATION Observe (#155) acts on convergence only. Absent after a successful Create, or
+	// drifted after a successful Update, means the vendor has not caught up with the write: queuing
+	// the Create or Update again would duplicate the create or multiply the writes. Leave the object
+	// to the normal flow (a watch event or the resync), exactly as before the follow-up existed, and
+	// write nothing, so Ready keeps what the action wrote.
+	if postWrite && (!observation.ResourceExists || !observation.ResourceUpToDate) {
+		log.Info("Post-write confirmation found the external resource not yet converged; nothing is dispatched until a watch event or the resync",
+			"exists", observation.ResourceExists, "upToDate", observation.ResourceUpToDate)
+		return nil
+	}
+
 	if !observation.ResourceExists && !createWithheld {
 		persistHandlerConditions()
 		item := ctrlevent.Event{
@@ -1732,11 +1745,11 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		if retErr != nil {
 			return
 		}
-		hint := created.RecheckAfter
-		if hint <= 0 && wrote {
-			hint = c.postWriteObserveAfter
+		if created.RecheckAfter > 0 {
+			c.scheduleRecheck(ref, created.RecheckAfter) // the handler's own hint is its own Observe
+		} else if wrote {
+			c.schedulePostWriteObserve(ref, c.postWriteObserveAfter)
 		}
-		c.scheduleRecheck(ref, hint)
 	}()
 	if rc, ok := c.externalClient.(ResultCreator); ok {
 		created, actionErr = rc.CreateWithResult(actCtx, el)
@@ -2031,7 +2044,7 @@ func (c *Controller) handleUpdate(ctx context.Context, ref objectref.ObjectRef) 
 	c.recordEvent(el, event.Normal(reasonUpdated, actionUpdateEvent, "Successfully requested update of external resource"))
 	// One Observe after the settle delay, so Ready stops saying Updating once the vendor has converged
 	// instead of at the next resync (#155).
-	c.scheduleRecheck(ref, c.postWriteObserveAfter)
+	c.schedulePostWriteObserve(ref, c.postWriteObserveAfter)
 	return nil
 }
 
@@ -2420,6 +2433,16 @@ func ref2key(r objectref.ObjectRef) string {
 // arriving before it fires is queued at once and runs first, as today. recheckPending keeps one
 // recheck per object: a pending one that fires no later than this one makes this one redundant.
 func (c *Controller) scheduleRecheck(ref objectref.ObjectRef, hint time.Duration) {
+	c.scheduleObserve(ref, hint, false)
+}
+
+// schedulePostWriteObserve queues the confirmation Observe after a successful write (#155), through
+// the same scheduler and dedup as scheduleRecheck.
+func (c *Controller) schedulePostWriteObserve(ref objectref.ObjectRef, delay time.Duration) {
+	c.scheduleObserve(ref, delay, true)
+}
+
+func (c *Controller) scheduleObserve(ref objectref.ObjectRef, hint time.Duration, postWrite bool) {
 	d, ok := clampRecheck(hint, c.resyncPeriod)
 	if !ok {
 		return
@@ -2437,5 +2460,5 @@ func (c *Controller) scheduleRecheck(ref objectref.ObjectRef, hint time.Duration
 		After:       d,
 		RateLimited: false,
 		Priority:    LowPriority, // a patient settle check, like the resync's own Observe
-	}, ctrlevent.Event{EventType: ctrlevent.Observe, ObjectRef: ref, QueuedAt: now})
+	}, ctrlevent.Event{EventType: ctrlevent.Observe, ObjectRef: ref, QueuedAt: now, PostWrite: postWrite})
 }

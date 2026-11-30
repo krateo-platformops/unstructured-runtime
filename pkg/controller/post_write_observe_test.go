@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/krateo-platformops/plumbing/shortid"
+	ctrlevent "github.com/krateo-platformops/unstructured-runtime/pkg/controller/event"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/meta"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -261,5 +262,69 @@ func TestPostWriteObserve_OptionBounds(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.want, ctrl.postWriteObserveAfter)
 		})
+	}
+}
+
+// (d) A laggy vendor: after a successful Create the follow-up sees the resource still absent. The
+// confirmation must not dispatch a second Create, nor chain another follow-up.
+func TestPostWriteObserve_LaggyCreateIsNotCreatedAgain(t *testing.T) {
+	ext := &postWriteClient{
+		observe: func(int) ExternalObservation { return postWriteAbsent },
+		create:  func(int) (CreateResult, error) { return CreateResult{Requested: true}, nil },
+	}
+	stop := runPostWrite(t, ext, "", nil)
+	defer stop()
+
+	// Anchor: the follow-up Observe really ran (observe #2), so zero Creates after it is not "nothing ran".
+	obs := ext.waitObserves(2, window)
+	require.Len(t, obs, 2, "precondition: the post-write Observe ran")
+	time.Sleep(window)
+	require.Len(t, ext.times(&ext.creates), 1, "the post-write Observe dispatched another Create")
+	require.Len(t, ext.times(&ext.observes), 2, "the post-write Observe chained another follow-up")
+}
+
+// (e) A laggy vendor: after a successful Update the follow-up still sees drift. No second Update, and
+// no chain: at most one post-write Observe.
+func TestPostWriteObserve_LaggyUpdateIsNotUpdatedAgain(t *testing.T) {
+	ext := &postWriteClient{
+		observe: func(int) ExternalObservation { return postWriteDrift },
+		update:  func(int) error { return nil },
+	}
+	stop := runPostWrite(t, ext, "", nil)
+	defer stop()
+
+	obs := ext.waitObserves(2, window)
+	require.Len(t, obs, 2, "precondition: the post-write Observe ran")
+	time.Sleep(window)
+	require.Len(t, ext.times(&ext.updates), 1, "the post-write Observe dispatched another Update")
+	require.Len(t, ext.times(&ext.observes), 2, "the post-write Observe chained another follow-up")
+}
+
+// A pass that is NOT a post-write confirmation (a watch event, the resync) that finds the resource
+// absent or drifted queues the Create or Update exactly as before; the PostWrite one queues nothing.
+func TestPostWriteObserve_OnlyTheConfirmationIsSuppressed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		obs  ExternalObservation
+		want ctrlevent.EventType
+	}{
+		{"absent", postWriteAbsent, ctrlevent.Create},
+		{"drifted", postWriteDrift, ctrlevent.Update},
+	} {
+		for _, postWrite := range []bool{false, true} {
+			t.Run(tc.name+"/postWrite="+map[bool]string{false: "false", true: "true"}[postWrite], func(t *testing.T) {
+				ctrl, evt, _ := gateController(t, nil, &observingClient{obs: tc.obs})
+				t.Cleanup(ctrl.queue.ShutDown)
+				evt.PostWrite = postWrite
+				require.NoError(t, ctrl.processItem(context.Background(), evt))
+				if postWrite {
+					require.Zero(t, ctrl.queue.Len(), "a post-write confirmation queued a %s", tc.want)
+					return
+				}
+				require.Equal(t, 1, ctrl.queue.Len(), "a plain Observe must still queue the %s", tc.want)
+				got, _, _ := ctrl.queue.GetWithPriority()
+				require.Equal(t, tc.want, got.(ctrlevent.Event).EventType)
+			})
+		}
 	}
 }

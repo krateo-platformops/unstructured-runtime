@@ -26,6 +26,12 @@ type Event struct {
 	// as Observe first: calling the handler's Update on an absent resource can create it (an upsert
 	// PUT), the one write that policy forbids. Not part of the dedup digest.
 	ObservedExisting bool
+	// PostWrite marks the follow-up Observe the runtime queues after a SUCCESSFUL Create or Update
+	// (#155). It is a CONFIRMATION: it may write Ready when the resource has converged, and nothing
+	// else. If it finds the resource absent or drifted it queues no Create or Update and no further
+	// follow-up, because an external API that is slower than the settle delay would otherwise turn
+	// every successful write into a duplicate Create or a chain of Updates. Not part of the dedup digest.
+	PostWrite bool
 }
 
 func (e Event) CompareTo(other Event) int {

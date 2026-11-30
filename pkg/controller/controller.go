@@ -320,12 +320,17 @@ type Options struct {
 	//   above 1h  => New returns an error (maxPostWriteObserveAfter)
 	//   otherwise => used as given, then clamped like RecheckAfter to [MinRecheckAfter, ResyncInterval]
 	//
-	// Why a delay and not an immediate Observe: the runtime itself treats an external API as
-	// eventually consistent (ExternalCreateRecoveryGracePeriod, 2m by default), and an Observe that
-	// runs before the write is visible reads the OLD state, so it would report not-up-to-date and
-	// queue an Update (or, after a create, an absent resource and a second Create). The 5s default
-	// is NOT measured against any vendor: set it from your API's write-to-read lag. A value shorter
-	// than the lag costs one extra Observe, and an Update, per attempt until the write is visible.
+	// The follow-up is a CONFIRMATION (Event.PostWrite): it writes Ready when the resource has
+	// converged and does nothing else. Absent after a Create, or drifted after an Update, means the
+	// vendor has not caught up yet; that pass dispatches no Create or Update and queues no further
+	// follow-up, and Ready keeps what the action wrote until a watch event or the resync, exactly
+	// as before this option existed. So a vendor slower than the delay is never exposed to a
+	// duplicate Create or a chain of Updates; it only keeps today's resync latency.
+	//
+	// Why a delay and not an immediate Observe: the runtime treats an external API as eventually
+	// consistent (ExternalCreateRecoveryGracePeriod, 2m by default), and an Observe before the write
+	// is visible would confirm nothing. The 5s default is NOT measured against any vendor: set it from
+	// your API's write-to-read lag to make the confirmation land.
 	PostWriteObserveAfter time.Duration
 
 	// TracerProvider is this controller's TracerProvider for its reconcile traces (#77). Nil, the
