@@ -110,6 +110,12 @@ const (
 	// returns nil and the object is re-examined every resync); and removing the annotation is only for
 	// a check that can NEVER answer, after verifying the external resource. Diego, 2026-11-17: the gate
 	// keeps blocking, and once the cause is solved nothing needs a human.
+	//
+	// Needle: "checked again on every resync". Consumer fleets match on it, in source (grep) and in emitted
+	// messages. Keep it inside ONE string literal: a source grep cannot match across a `+`, so moving
+	// a line break through it breaks consumers' source checks while the emitted string is unchanged
+	// (pinned by TestConsumerNeedlesStayInOneLiteral, #151). A rewording that removes or moves it
+	// must be announced in the release notes.
 	errCreateIncomplete = "cannot determine creation result; reconciliation and deletion both wait for it, and it is checked again on every resync, " +
 		"clearing by itself once the existence check answers - remove the " + meta.AnnotationKeyExternalCreatePending +
 		" annotation only if that check can never answer, and only after verifying that the external resource does NOT exist: " +
@@ -123,6 +129,12 @@ const (
 	// errCreateUnanswerable is errCreateIncomplete for a check the handler has declared can NEVER answer
 	// (#119). "Clearing by itself" would be false here, so it says so, and names the two ways out
 	// instead. Removing the annotation is the destructive one, so it comes with its precondition.
+	//
+	// Needle: "and never will". Consumer fleets match on it, in source (grep) and in emitted
+	// messages. Keep it inside ONE string literal: a source grep cannot match across a `+`, so moving
+	// a line break through it breaks consumers' source checks while the emitted string is unchanged
+	// (pinned by TestConsumerNeedlesStayInOneLiteral, #151). A rewording that removes or moves it
+	// must be announced in the release notes.
 	errCreateUnanswerable = "cannot determine creation result, and never will: the existence check can never answer for this object, so reconciliation waits; " +
 		"to recover, verify by hand whether the external resource exists and then remove the " + meta.AnnotationKeyExternalCreatePending +
 		" annotation, or delete this object (the external resource is then kept, not deleted)"
