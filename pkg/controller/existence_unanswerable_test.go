@@ -56,6 +56,13 @@ func TestExistenceUnanswerable_WrapIsTransparent(t *testing.T) {
 // pass runs one processItem for an object with an incomplete external create, optionally being deleted.
 func unanswerablePass(t *testing.T, name string, deleting bool, client *existenceClient) (perr error, got *unstructured.Unstructured, rec *mockEventRecorder) {
 	t.Helper()
+	// past the recovery grace, inside the 15m escalation bound (#140)
+	return unanswerablePassAged(t, name, deleting, client, 5*time.Minute)
+}
+
+// unanswerablePassAged is unanswerablePass with the create-pending marker's age chosen by the caller.
+func unanswerablePassAged(t *testing.T, name string, deleting bool, client *existenceClient, age time.Duration) (perr error, got *unstructured.Unstructured, rec *mockEventRecorder) {
+	t.Helper()
 	sid, err := shortid.New(1, shortid.DefaultABC, 2342)
 	require.NoError(t, err)
 	opts := createTestOptions()
@@ -66,7 +73,7 @@ func unanswerablePass(t *testing.T, name string, deleting bool, client *existenc
 	ctrl.externalClient = client
 
 	obj := createTestUnstructured(name, opts.Namespace)
-	meta.SetExternalCreatePending(obj, time.Now().Add(-5*time.Minute)) // past the recovery grace, inside the 15m escalation bound (#140)
+	meta.SetExternalCreatePending(obj, time.Now().Add(-age))
 	// A second finalizer keeps a deleting object readable after ours is removed: the fake client does
 	// not reap, which is what lets "our finalizer was released" be asserted at all.
 	obj.SetFinalizers([]string{finalizerName, "test.example.org/hold"})
@@ -126,7 +133,9 @@ func TestExistenceUnanswerable_NotDeleting_StaysStoppedAndSaysHow(t *testing.T) 
 	require.Zero(t, client.created, "no create may be retried: that is the duplicate this keeps from happening")
 	require.False(t, meta.GetExternalCreatePending(got).IsZero(), "the create-pending marker must be kept")
 	ready := unansReady(t, got)
-	require.Equal(t, string(condition.ReasonCreateOutcomeUnknown), ready.Reason)
+	require.Equal(t, condition.ReasonCreateOutcomeUnanswerable, ready.Reason, "its own reason, not CreateOutcomeUnknown")
+	require.Equal(t, metav1.ConditionFalse, ready.Status)
+	require.Contains(t, ready.Message, errCreateUnanswerable, "the message text is unchanged: consumers match on it")
 	require.Contains(t, ready.Message, "never", "it must say the check can never answer")
 	require.Contains(t, ready.Message, unanswerableCause, "it must carry the handler's cause")
 	require.Contains(t, ready.Message, "remove the "+meta.AnnotationKeyExternalCreatePending, "way out 1")
@@ -195,4 +204,51 @@ func TestExistenceUnanswerable_Deleting_Controls(t *testing.T) {
 			require.False(t, unansHasEvent(rec, string(reasonKeptExistenceUnanswerable)))
 		})
 	}
+}
+
+// The escalation bound (#140) must not change an unanswerable object's reason: it is already the
+// terminal, human-needed state. The marker is far past the 15m bound (and the 24h maximum), which on
+// the incomplete path escalates to CreateOutcomeUnresolved (control, same marker age, same harness).
+func TestExistenceUnanswerable_PastEscalationBound_KeepsReason(t *testing.T) {
+	for _, age := range []time.Duration{20 * time.Minute, 48 * time.Hour} {
+		client := &existenceClient{err: ExistenceUnanswerable(errors.New(unanswerableCause))}
+		_, got, rec := unanswerablePassAged(t, "unans-aged", false, client, age)
+		ready := unansReady(t, got)
+		require.Equal(t, condition.ReasonCreateOutcomeUnanswerable, ready.Reason, "marker age %s", age)
+		require.Contains(t, ready.Message, errCreateUnanswerable)
+		require.False(t, unansHasEvent(rec, string(reasonCreateOutcomeUnresolved)), "no escalation event")
+		require.Nil(t, unstructuredtools.GetCondition(got, condition.TypeReady, condition.ReasonCreateOutcomeUnresolved))
+	}
+	// CONTROL: the unmarked failure at the same age DOES escalate, so the bound is live in this harness.
+	ctl := &existenceClient{err: errors.New("a 503 from the vendor")}
+	_, got, _ := unanswerablePassAged(t, "unans-aged-ctl", false, ctl, 20*time.Minute)
+	require.Equal(t, condition.ReasonCreateOutcomeUnresolved, unansReady(t, got).Reason)
+}
+
+// Control for the split: the incomplete (checked-again) path keeps CreateOutcomeUnknown and its message.
+func TestExistenceIncomplete_KeepsCreateOutcomeUnknown(t *testing.T) {
+	client := &existenceClient{err: errors.New("a 503 from the vendor")}
+	_, got, _ := unanswerablePass(t, "incomplete-keeps", false, client)
+	r := unansReady(t, got)
+	require.Equal(t, condition.ReasonCreateOutcomeUnknown, r.Reason)
+	require.Contains(t, r.Message, errCreateIncomplete)
+	require.NotContains(t, r.Message, errCreateUnanswerable)
+}
+
+// Deleting an unanswerable object: measured on main BEFORE this change, it never reported
+// DeletionWaitsOnCreateOutcome (the unanswerable branch returns before escalateCreateOutcome and
+// releases the finalizer). That is unchanged, at any marker age.
+func TestExistenceUnanswerable_Deleting_NeverReportsDeletionWaits(t *testing.T) {
+	for _, age := range []time.Duration{5 * time.Minute, 48 * time.Hour} {
+		client := &existenceClient{err: ExistenceUnanswerable(errors.New(unanswerableCause))}
+		_, got, rec := unanswerablePassAged(t, "unans-del-reason", true, client, age)
+		require.False(t, slices.Contains(got.GetFinalizers(), finalizerName), "finalizer released, as before")
+		require.Nil(t, unstructuredtools.GetCondition(got, condition.TypeReady, condition.ReasonDeletionWaitsOnCreateOutcome))
+		require.Nil(t, unstructuredtools.GetCondition(got, condition.TypeReady, condition.ReasonCreateOutcomeUnanswerable))
+		require.False(t, unansHasEvent(rec, string(reasonDeletionWaitsOnCreateOutcome)))
+	}
+	// CONTROL: an unmarked failure while deleting DOES report DeletionWaitsOnCreateOutcome.
+	ctl := &existenceClient{err: errors.New("a 503 from the vendor")}
+	_, got, _ := unanswerablePass(t, "unans-del-ctl", true, ctl)
+	require.NotNil(t, unstructuredtools.GetCondition(got, condition.TypeReady, condition.ReasonDeletionWaitsOnCreateOutcome))
 }

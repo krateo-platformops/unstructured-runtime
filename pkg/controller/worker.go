@@ -930,8 +930,12 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 				wrapped := fmt.Errorf("%s: %w", errCreateUnanswerable, obsErr)
 				lg.Warn(errCreateUnanswerable, "error", obsErr.Error())
 				c.recordEvent(el, event.Warning(reasonCannotInitialize, actionProcessEvent, wrapped))
+				// Its own reason, not CreateOutcomeUnknown (which now means only the incomplete,
+				// checked-again state), and it does NOT go through escalateCreateOutcome: this is
+				// already the terminal, human-needed state, so a marker age bound must not replace
+				// it with the vaguer CreateOutcomeUnresolved. The message is unchanged.
 				if cerr := setConditions(el,
-					condition.CreateOutcomeUnknown(wrapped.Error()),
+					condition.CreateOutcomeUnanswerable(wrapped.Error()),
 					condition.ReconcileError(wrapped),
 				); cerr != nil {
 					lg.Error(cerr, "Cannot set condition")

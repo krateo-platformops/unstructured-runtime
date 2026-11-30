@@ -94,14 +94,17 @@ recorders, pluralizer, no-op logger, disabled metrics server); every knob is a
     server-assigned id that was never recorded and the kind declares no lookup.
     - Not being deleted: the object stays stopped, with the marker kept and no
       create retried, so no duplicate can be made. Ready is
-      `False/CreateOutcomeUnknown`, and its message names the two ways out:
+      `False/CreateOutcomeUnanswerable` (it was `CreateOutcomeUnknown`; the
+      message is unchanged), which does not clear by itself and never escalates
+      to `CreateOutcomeUnresolved`. Its message names the two ways out:
       verify by hand and remove `krateo.io/external-create-pending`, or delete
       the object.
-    - Being deleted: the finalizer is released **without** calling `Delete`. The
+    - Being deleted: no `DeletionWaitsOnCreateOutcome` is reported; the finalizer is released **without** calling `Delete`. The
       external resource, if one was created, is kept, and a Warning event
       `ExternalResourceKeptExistenceUnanswerable` says so. Before, `kubectl
       delete` hung on such an object for ever.
-  - **unmarked**, the default: `False/CreateOutcomeUnknown`, waiting until the
+  - **unmarked**, the default: `False/CreateOutcomeUnknown` (which now means only
+    this incomplete, checked-again state), waiting until the
     check answers, on reconcile and on delete alike.
   - **an unanswered check does not wait unreported** (since #140), for the
     marked-transient and the unmarked kinds alike (not the permanent one above):

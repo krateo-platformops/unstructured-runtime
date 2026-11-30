@@ -63,7 +63,21 @@ const (
 	// (retried on every resync; a transient cause clears by itself) or when a human, having verified
 	// the external state, removes the marker; a permanent cause (a kind with no read verb, say)
 	// needs the human.
+	//
+	// Since the CreateOutcomeUnanswerable split it names ONLY the incomplete, checked-again state:
+	// an unmarked or marked-transient failure of the existence check, retried on every resync.
 	ReasonCreateOutcomeUnknown string = "CreateOutcomeUnknown"
+	// ReasonCreateOutcomeUnanswerable: a create was started (the krateo.io/external-create-pending
+	// marker is set) and the handler declared, with controller.ExistenceUnanswerable, that its
+	// existence check can NEVER answer for this object (the read needs a server-assigned id that was
+	// never recorded and the kind declares no lookup, say). Verdict: failed. Unlike
+	// CreateOutcomeUnknown it does NOT clear by itself: re-running the check cannot help, so a human
+	// must act. The message (unchanged from when this state reported CreateOutcomeUnknown) carries the
+	// handler's cause and both ways out: verify by hand that the resource is absent and remove the
+	// marker, or delete the object (the finalizer is then released without calling the handler's
+	// Delete). It never escalates to CreateOutcomeUnresolved: it is already the terminal, human-needed
+	// state, and escalating would replace this more precise reason with a vaguer one.
+	ReasonCreateOutcomeUnanswerable string = "CreateOutcomeUnanswerable"
 	// ReasonCreateOutcomeUnresolved (#140): ReasonCreateOutcomeUnknown that has outlasted
 	// Options.CreateOutcomeUnresolvedAfter, measured from the krateo.io/external-create-pending
 	// marker's own timestamp. The existence check has had that long to answer and has not. Unlike
@@ -220,6 +234,18 @@ func CreateOutcomeUnknown(message string) metav1.Condition {
 		Status:             metav1.ConditionFalse,
 		LastTransitionTime: metav1.Now(),
 		Reason:             ReasonCreateOutcomeUnknown,
+		Message:            message,
+	}
+}
+
+// CreateOutcomeUnanswerable is Ready=False/CreateOutcomeUnanswerable with message: see
+// ReasonCreateOutcomeUnanswerable.
+func CreateOutcomeUnanswerable(message string) metav1.Condition {
+	return metav1.Condition{
+		Type:               TypeReady,
+		Status:             metav1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             ReasonCreateOutcomeUnanswerable,
 		Message:            message,
 	}
 }

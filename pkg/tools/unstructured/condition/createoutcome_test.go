@@ -22,5 +22,11 @@ func TestCreateOutcomeEscalationConditions(t *testing.T) {
 	require.Equal(t, "m1", u.Message)
 	require.Equal(t, "m2", d.Message)
 	require.NotEqual(t, ReasonCreateOutcomeUnknown, ReasonCreateOutcomeUnresolved)
+	require.NotEqual(t, ReasonCreateOutcomeUnknown, ReasonCreateOutcomeUnanswerable)
+	require.NotEqual(t, ReasonCreateOutcomeUnresolved, ReasonCreateOutcomeUnanswerable)
+	u2 := CreateOutcomeUnanswerable("m3")
+	require.Equal(t, "CreateOutcomeUnanswerable", u2.Reason)
+	require.Equal(t, TypeReady, u2.Type)
+	require.Equal(t, metav1.ConditionFalse, u2.Status)
 	require.NotEqual(t, ReasonCreateOutcomeUnresolved, ReasonDeletionWaitsOnCreateOutcome)
 }
