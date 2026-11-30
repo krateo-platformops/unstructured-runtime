@@ -444,8 +444,8 @@ func TestEscalation_PermanentlyUnanswerableIsUnchanged(t *testing.T) {
 		h := newEscH(t, ec, 0, nil)
 		evt := h.seed("o", 3*time.Hour)
 		_ = h.pass(evt)
-		c := h.ready("o", condition.ReasonCreateOutcomeUnknown)
-		require.NotNil(t, c, "stays CreateOutcomeUnknown, got %q", h.readyReason("o"))
+		c := h.ready("o", condition.ReasonCreateOutcomeUnanswerable)
+		require.NotNil(t, c, "stays CreateOutcomeUnanswerable, got %q", h.readyReason("o"))
 		require.Contains(t, c.Message, "and never will")
 		require.Empty(t, h.events(reasonCreateOutcomeUnresolved))
 		require.Empty(t, h.lg.infoNamed(logCreateOutcomeEscalated))
@@ -588,7 +588,7 @@ func TestEscalation_StructuralShapes(t *testing.T) {
 				case unanswerable:
 					require.Nil(t, h.ready("o", unresolved))
 					if !deleting {
-						require.NotNil(t, h.ready("o", condition.ReasonCreateOutcomeUnknown))
+						require.NotNil(t, h.ready("o", condition.ReasonCreateOutcomeUnanswerable))
 					} else {
 						require.False(t, h.hasFinalizer("o"))
 					}
