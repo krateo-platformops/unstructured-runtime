@@ -1725,10 +1725,18 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 	// processItem's rate-limit gate (TestRateLimitGateIsTheOnlyWayToTheExternalClient).
 	var created CreateResult
 	var actionErr error
+	// wrote is set only where the pass ends having requested a create and recorded it (#155): the
+	// not-requested return is not a write and gets only the handler's own hint.
+	wrote := false
 	defer func() {
-		if retErr == nil {
-			c.scheduleRecheck(ref, created.RecheckAfter)
+		if retErr != nil {
+			return
 		}
+		hint := created.RecheckAfter
+		if hint <= 0 && wrote {
+			hint = c.postWriteObserveAfter
+		}
+		c.scheduleRecheck(ref, hint)
 	}()
 	if rc, ok := c.externalClient.(ResultCreator); ok {
 		created, actionErr = rc.CreateWithResult(actCtx, el)
@@ -1881,6 +1889,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		return err
 	}
 	c.recordEvent(el, event.Normal(reasonCreated, actionCreateEvent, "Successfully requested creation of external resource"))
+	wrote = true
 	return nil
 }
 
@@ -2020,6 +2029,9 @@ func (c *Controller) handleUpdate(ctx context.Context, ref objectref.ObjectRef) 
 	}
 	log.Info("Successfully requested update of external resource")
 	c.recordEvent(el, event.Normal(reasonUpdated, actionUpdateEvent, "Successfully requested update of external resource"))
+	// One Observe after the settle delay, so Ready stops saying Updating once the vendor has converged
+	// instead of at the next resync (#155).
+	c.scheduleRecheck(ref, c.postWriteObserveAfter)
 	return nil
 }
 
@@ -2364,6 +2376,14 @@ func (c *Controller) releaseUnanswerableOnDelete(ctx context.Context, el *unstru
 	c.recordEvent(el, event.Warning(reasonKeptExistenceUnanswerable, actionDeleteExternalResource, msg))
 	return nil
 }
+
+// defaultPostWriteObserveAfter is the DEFAULT of Options.PostWriteObserveAfter (#155): how long after a
+// successful Create or Update the follow-up Observe runs. Not measured against any vendor.
+const defaultPostWriteObserveAfter = 5 * time.Second
+
+// maxPostWriteObserveAfter is the longest Options.PostWriteObserveAfter New accepts. The delay is
+// clamped to the resync period anyway; the cap only rejects a unit mistake.
+const maxPostWriteObserveAfter = time.Hour
 
 // MinRecheckAfter is the floor of a handler's RecheckAfter. A hint below it is raised to it, so a
 // handler that returns a tiny or constant hint cannot turn the queue into a hot loop.

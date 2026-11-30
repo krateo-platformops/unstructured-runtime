@@ -55,6 +55,10 @@ func TestOptionSetters(t *testing.T) {
 	require.Zero(t, o.createOutcomeUnresolvedAfter)
 	WithCreateOutcomeUnresolvedAfter(40 * time.Minute)(&o)
 	require.Equal(t, 40*time.Minute, o.createOutcomeUnresolvedAfter)
+	// WithPostWriteObserveAfter (#155): unset is 0, which the controller resolves to 5s.
+	require.Zero(t, o.postWriteObserveAfter)
+	WithPostWriteObserveAfter(20 * time.Second)(&o)
+	require.Equal(t, 20*time.Second, o.postWriteObserveAfter)
 
 	// WithMaxRetries
 	WithMaxRetries(10)(&o)

@@ -54,6 +54,8 @@ type options struct {
 
 	// createOutcomeUnresolvedAfter is controller.Options.CreateOutcomeUnresolvedAfter; 0 => the 15m default.
 	createOutcomeUnresolvedAfter time.Duration
+	// postWriteObserveAfter is controller.Options.PostWriteObserveAfter; 0 => the 5s default.
+	postWriteObserveAfter time.Duration
 	// externalCreateRecoveryGracePeriod is controller.Options.ExternalCreateRecoveryGracePeriod; 0 => the 2m default.
 	externalCreateRecoveryGracePeriod time.Duration
 
@@ -142,6 +144,15 @@ func WithExternalCreateRecoveryGracePeriod(d time.Duration) func(o *options) {
 func WithCreateOutcomeUnresolvedAfter(d time.Duration) func(o *options) {
 	return func(o *options) {
 		o.createOutcomeUnresolvedAfter = d
+	}
+}
+
+// WithPostWriteObserveAfter sets how long after a successful Create or Update the runtime observes the
+// object once more (#155). 0 or unset => the 5s default; negative or above 1h makes Build fail. See
+// controller.Options.PostWriteObserveAfter.
+func WithPostWriteObserveAfter(d time.Duration) func(o *options) {
+	return func(o *options) {
+		o.postWriteObserveAfter = d
 	}
 }
 

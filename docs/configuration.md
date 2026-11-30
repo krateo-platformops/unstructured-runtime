@@ -37,6 +37,7 @@ Functional options (`pkg/controller/builder/options.go`), all optional:
 | `WithTelemetryMetrics(m)` | nil (off) | OTel metrics handle from `telemetry.Setup` |
 | `WithWatchAnnotations(anns…)` | pause→Observe, external-create-pending deletion→Create | annotation-change → event-type triggers |
 | `WithActionEvent(action, evType)` | Created→Observe, Updated→Update, Deleted→Delete | remap which queue event a CR lifecycle action produces |
+| `WithPostWriteObserveAfter(d)` | `5s` | one Observe this long after a successful Create or Update, so Ready reflects the converged state instead of waiting for the resync (#155); clamped to `[1s, resync]`, negative or above `1h` makes Build fail |
 | `WithGracefulShutdownTimeout(d)` | `30s` | drain window after ctx cancel; `0` = abrupt, negative = wait forever; **must be below the pod's `terminationGracePeriodSeconds`** |
 
 Consumers bypassing the builder use `controller.New(sid, controller.Options{…})`
