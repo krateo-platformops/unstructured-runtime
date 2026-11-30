@@ -302,6 +302,37 @@ type Options struct {
 	// It is per controller, hence per kind.
 	CreateOutcomeUnresolvedAfter time.Duration
 
+	// PostWriteObserveAfter is how long after a SUCCESSFUL Create or Update the runtime observes the
+	// object once more (#155). Without it the Ready the handler wrote during the action (Creating,
+	// Updating) stood until the next resync, although the external resource had already converged:
+	// measured as 132 s after the vendor had the new value, with a 180 s resync.
+	//
+	// One Observe is queued per successful write, with AddAfter semantics (not a rate-limited
+	// requeue: it does not count toward NumRequeues) and LowPriority, through the same scheduler as
+	// a handler's RecheckAfter. A pending recheck for the object that fires no later makes it
+	// redundant, so a burst of writes queues one. A handler's own CreateResult.RecheckAfter, when
+	// set, replaces this delay for that create. Nothing is queued after a failed action, a create the
+	// client reported it did not request, or a verb the policy withheld: none of them is a
+	// successful write.
+	//
+	//   0         => the default, 5s (defaultPostWriteObserveAfter)
+	//   negative  => New returns an error
+	//   above 1h  => New returns an error (maxPostWriteObserveAfter)
+	//   otherwise => used as given, then clamped like RecheckAfter to [MinRecheckAfter, ResyncInterval]
+	//
+	// The follow-up is a CONFIRMATION (Event.PostWrite): it writes Ready when the resource has
+	// converged and does nothing else. Absent after a Create, or drifted after an Update, means the
+	// vendor has not caught up yet; that pass dispatches no Create or Update and queues no further
+	// follow-up, and Ready keeps what the action wrote until a watch event or the resync, exactly
+	// as before this option existed. So a vendor slower than the delay is never exposed to a
+	// duplicate Create or a chain of Updates; it only keeps today's resync latency.
+	//
+	// Why a delay and not an immediate Observe: the runtime treats an external API as eventually
+	// consistent (ExternalCreateRecoveryGracePeriod, 2m by default), and an Observe before the write
+	// is visible would confirm nothing. The 5s default is NOT measured against any vendor: set it from
+	// your API's write-to-read lag to make the confirmation land.
+	PostWriteObserveAfter time.Duration
+
 	// TracerProvider is this controller's TracerProvider for its reconcile traces (#77). Nil, the
 	// default, reads the process default (telemetry.TracerProvider, set by SetupTracing) on every
 	// pass, so tracing configured after New still takes effect. Set it to give one controller its
@@ -359,6 +390,12 @@ func (o Options) validate() error {
 	if o.CreateOutcomeUnresolvedAfter > maxCreateOutcomeUnresolvedAfter {
 		return fmt.Errorf("create outcome unresolved bound %s exceeds the %s maximum", o.CreateOutcomeUnresolvedAfter, maxCreateOutcomeUnresolvedAfter)
 	}
+	if o.PostWriteObserveAfter < 0 {
+		return fmt.Errorf("post-write observe delay must be greater than or equal to 0 (0 = the %s default)", defaultPostWriteObserveAfter)
+	}
+	if o.PostWriteObserveAfter > maxPostWriteObserveAfter {
+		return fmt.Errorf("post-write observe delay %s exceeds the %s maximum", o.PostWriteObserveAfter, maxPostWriteObserveAfter)
+	}
 	return o.Ownership.validate()
 }
 
@@ -408,6 +445,8 @@ type Controller struct {
 	createRecoveryGrace time.Duration
 	// createOutcomeUnresolvedAfter is Options.CreateOutcomeUnresolvedAfter resolved: never zero (#140).
 	createOutcomeUnresolvedAfter time.Duration
+	// postWriteObserveAfter is Options.PostWriteObserveAfter resolved: never zero (#155).
+	postWriteObserveAfter time.Duration
 	// recheckPending holds, per object, the deadline of a recheck already queued, so a burst of passes
 	// that each carry a hint queues one recheck and not one each.
 	recheckPending sync.Map
@@ -800,6 +839,11 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		unresolvedAfter = createOutcomeUnresolvedAfter
 	}
 
+	postWriteAfter := opts.PostWriteObserveAfter
+	if postWriteAfter == 0 {
+		postWriteAfter = defaultPostWriteObserveAfter
+	}
+
 	wireSaturationMetrics(opts.Metrics, opts.RateLimitGovernor)
 
 	return &Controller{
@@ -826,6 +870,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		createRecoveryGrace:     createRecoveryGrace,
 
 		createOutcomeUnresolvedAfter: unresolvedAfter,
+		postWriteObserveAfter:        postWriteAfter,
 	}, nil
 }
 

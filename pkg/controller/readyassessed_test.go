@@ -123,7 +123,7 @@ func TestHandleObserve_ReadyAssessedKeepsTheHandlersFinding(t *testing.T) {
 
 	ref := objectref.ObjectRef{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(),
 		Name: obj.GetName(), Namespace: obj.GetNamespace()}
-	require.Error(t, ctrl.handleObserve(context.TODO(), ref))
+	require.Error(t, ctrl.handleObserve(context.TODO(), ref, false))
 
 	updated, err := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).
 		Get(context.TODO(), obj.GetName(), metav1.GetOptions{})
@@ -186,7 +186,7 @@ func TestHandleObserve_ReadyAssessedSurvivesASameValueWrite(t *testing.T) {
 
 	ref := objectref.ObjectRef{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(),
 		Name: obj.GetName(), Namespace: obj.GetNamespace()}
-	require.Error(t, ctrl.handleObserve(context.TODO(), ref))
+	require.Error(t, ctrl.handleObserve(context.TODO(), ref, false))
 
 	updated, err := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).
 		Get(context.TODO(), obj.GetName(), metav1.GetOptions{})
@@ -233,7 +233,7 @@ func TestHandleObserve_DeletedObjectGetsDeletingNotObserveFailed(t *testing.T) {
 
 	ref := objectref.ObjectRef{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(),
 		Name: obj.GetName(), Namespace: obj.GetNamespace()}
-	require.Error(t, ctrl.handleObserve(context.TODO(), ref))
+	require.Error(t, ctrl.handleObserve(context.TODO(), ref, false))
 
 	updated, err := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).
 		Get(context.TODO(), obj.GetName(), metav1.GetOptions{})
@@ -290,7 +290,7 @@ func TestHandleObserve_DeletingReasonSurvivesWithoutATimestamp(t *testing.T) {
 
 	ref := objectref.ObjectRef{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(),
 		Name: obj.GetName(), Namespace: obj.GetNamespace()}
-	require.Error(t, ctrl.handleObserve(context.TODO(), ref))
+	require.Error(t, ctrl.handleObserve(context.TODO(), ref, false))
 
 	updated, err := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).
 		Get(context.TODO(), obj.GetName(), metav1.GetOptions{})

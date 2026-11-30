@@ -123,6 +123,7 @@ func Build(ctx context.Context, conf Configuration, optsFuncs ...FuncOption) (*c
 		GracefulShutdownTimeout:           opts.gracefulShutdownTimeout,
 		ExternalCreateRecoveryGracePeriod: opts.externalCreateRecoveryGracePeriod,
 		CreateOutcomeUnresolvedAfter:      opts.createOutcomeUnresolvedAfter,
+		PostWriteObserveAfter:             opts.postWriteObserveAfter,
 		TracerProvider:                    opts.tracerProvider,
 		Ownership:                         ownership,
 		SpanAttributes:                    opts.spanAttributes,

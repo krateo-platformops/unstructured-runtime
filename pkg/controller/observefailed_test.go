@@ -53,7 +53,7 @@ func TestHandleObserve_FailureReplacesAStaleReadyWithUnknown(t *testing.T) {
 	const boom = "cannot observe: Get \"https://vendor.example:8443/v1/things/abc\": dial tcp: i/o timeout"
 	ctrl.SetExternalClient(&fakeExternalClient{ObserveErr: errors.New(boom)})
 
-	require.Error(t, ctrl.handleObserve(context.TODO(), ref))
+	require.Error(t, ctrl.handleObserve(context.TODO(), ref, false))
 
 	updated, err := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).
 		Get(context.TODO(), obj.GetName(), metav1.GetOptions{})

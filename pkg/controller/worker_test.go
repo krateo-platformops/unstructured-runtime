@@ -269,7 +269,7 @@ func TestHandleObserve_QueuesCreateAndUpdateAndReturnsError(t *testing.T) {
 	// 1) Observe says resource does NOT exist -> should enqueue Create
 	ctrl.SetExternalClient(&fakeExternalClient{ObserveExists: false})
 	ref := objectref.ObjectRef{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace()}
-	require.NoError(t, ctrl.handleObserve(context.TODO(), ref))
+	require.NoError(t, ctrl.handleObserve(context.TODO(), ref, false))
 
 	i, pr, _ := ctrl.queue.GetWithPriority()
 	ev, ok := i.(ctrlevent.Event)
@@ -281,7 +281,7 @@ func TestHandleObserve_QueuesCreateAndUpdateAndReturnsError(t *testing.T) {
 
 	// 2) Observe says exists but not up to date -> should enqueue Update
 	ctrl.SetExternalClient(&fakeExternalClient{ObserveExists: true, ObserveUpToDate: false})
-	require.NoError(t, ctrl.handleObserve(context.TODO(), ref))
+	require.NoError(t, ctrl.handleObserve(context.TODO(), ref, false))
 
 	i, pr, _ = ctrl.queue.GetWithPriority()
 	ev, ok = i.(ctrlevent.Event)
@@ -294,7 +294,7 @@ func TestHandleObserve_QueuesCreateAndUpdateAndReturnsError(t *testing.T) {
 	// 3) Observe returns error -> handleObserve should return the error
 	observeErr := errors.New("observe boom")
 	ctrl.SetExternalClient(&fakeExternalClient{ObserveErr: observeErr})
-	err = ctrl.handleObserve(context.TODO(), ref)
+	err = ctrl.handleObserve(context.TODO(), ref, false)
 	require.Error(t, err)
 	require.Equal(t, observeErr, err)
 }
