@@ -614,7 +614,13 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		log := lg.WithValues("annotation", meta.AnnotationKeyReconciliationPaused)
 
 		log.Debug("Reconciliation is paused via the pause annotation")
-		c.recordEvent(el, event.Normal(reasonReconciliationPaused, actionProcessEvent, "Reconciliation is paused via the pause annotation"))
+		// RECORDED ON THE TRANSITION ONLY (#141). Normal events are no longer throttled, and a paused
+		// object is re-reconciled on every resync and update event, so an unguarded event would be
+		// one per paused object per pass. The guard reads `el` as fetched for this pass, BEFORE the
+		// status write below.
+		if !pausedAlreadyRecorded(el) {
+			c.recordEvent(el, event.Normal(reasonReconciliationPaused, actionProcessEvent, "Reconciliation is paused via the pause annotation"))
+		}
 		// BOTH conditions (core-provider#241). ReconcilePaused sets only Synced, so Ready kept
 		// whatever the handler wrote before the pause — measured on krateo-057 as
 		// Ready=True/Available sitting beside Synced=False/ReconcilePaused on a composition carrying
@@ -1278,6 +1284,15 @@ func deferralAlreadyRecorded(el *unstructured.Unstructured, cond metav1.Conditio
 		}
 	}
 	return false
+}
+
+// pausedAlreadyRecorded reports whether el already carries BOTH conditions the pause short-circuit
+// writes (Synced=ReconcilePaused and Ready=ReconcilePaused), by the same rule as
+// deferralAlreadyRecorded: same type, status, reason and message. Either one missing or different
+// (a first pause, or a pause after an unpause let the handler rewrite them) is a transition.
+func pausedAlreadyRecorded(el *unstructured.Unstructured) bool {
+	return deferralAlreadyRecorded(el, condition.ReconcilePaused()) &&
+		deferralAlreadyRecorded(el, condition.ReadyPaused())
 }
 
 func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef) (retErr error) {
@@ -2220,7 +2235,11 @@ func (c *Controller) recordEvent(obj runtime.Object, e event.Event) {
 		e.Message = clamped
 	}
 
-	if e.Reason == event.Reason(event.TypeNormal) {
+	// A Normal event is published every time; everything else goes through the throttled recorder,
+	// which suppresses a repeat with an unchanged message (#141). The route is chosen by the event's
+	// TYPE: this once compared the REASON with "Normal", which no real reason equals, so every event
+	// was throttled.
+	if e.Type == event.TypeNormal {
 		c.recorder.Event(obj, e)
 		return
 	}

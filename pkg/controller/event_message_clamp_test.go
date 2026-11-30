@@ -156,11 +156,12 @@ func TestRecordEvent_ClampLogsTheFullMessageOnce(t *testing.T) {
 }
 
 // recordEvent has two routes and the clamp sits before the branch, so both are covered. (The plain
-// recorder is chosen when the event's Reason equals the Type constant "Normal"; every real reason
-// goes to the throttled one. That comparison is as it was before this change.)
+// recorder is chosen by the event's Type, Normal; a Warning goes to the throttled one. #141: this
+// test used to set Reason to "Normal" to reach the plain route, which encoded the bug that the route
+// was chosen by comparing the Reason with the Type constant.)
 func TestRecordEvent_ClampCoversBothRoutes(t *testing.T) {
 	c, rec, throttled, lg := clampTestController()
-	c.recordEvent(clampTestObject(), event.Event{Type: event.TypeNormal, Reason: event.Reason(event.TypeNormal), Message: strings.Repeat("n", 2000)})
+	c.recordEvent(clampTestObject(), event.Event{Type: event.TypeNormal, Reason: reasonCreated, Message: strings.Repeat("n", 2000)})
 	require.Empty(t, throttled.events)
 	require.Len(t, rec.events, 1, "premise: this event takes the plain-recorder route")
 	require.LessOrEqual(t, len(rec.events[0].Message), maxEventMessageBytes)
