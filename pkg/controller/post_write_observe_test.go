@@ -29,17 +29,20 @@ type postWriteClient struct {
 	mockExternalClient
 	mu       sync.Mutex
 	observes []time.Time
-	creates  []time.Time
-	updates  []time.Time
+	// confirmations[i] is IsPostWriteObserve for observes[i].
+	confirmations []bool
+	creates       []time.Time
+	updates       []time.Time
 
 	observe func(n int) ExternalObservation
 	update  func(n int) error
 	create  func(n int) (CreateResult, error)
 }
 
-func (c *postWriteClient) Observe(context.Context, *unstructured.Unstructured) (ExternalObservation, error) {
+func (c *postWriteClient) Observe(ctx context.Context, _ *unstructured.Unstructured) (ExternalObservation, error) {
 	c.mu.Lock()
 	c.observes = append(c.observes, time.Now())
+	c.confirmations = append(c.confirmations, IsPostWriteObserve(ctx))
 	n := len(c.observes)
 	c.mu.Unlock()
 	return c.observe(n), nil
@@ -326,5 +329,93 @@ func TestPostWriteObserve_OnlyTheConfirmationIsSuppressed(t *testing.T) {
 				require.Equal(t, tc.want, got.(ctrlevent.Event).EventType)
 			})
 		}
+	}
+}
+
+func (c *postWriteClient) flags() []bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]bool(nil), c.confirmations...)
+}
+
+// The handler can tell the confirmation from the Observe that led to the write: through the real
+// worker, only the Observe queued after a successful write sees IsPostWriteObserve true, once.
+func TestPostWriteObserve_HandlerSeesTheConfirmationOnce(t *testing.T) {
+	for name, ext := range map[string]*postWriteClient{
+		"update": {
+			observe: func(n int) ExternalObservation {
+				if n == 1 {
+					return postWriteDrift
+				}
+				return settled
+			},
+			update: func(int) error { return nil },
+		},
+		"create": {
+			observe: func(n int) ExternalObservation {
+				if n == 1 {
+					return postWriteAbsent
+				}
+				return settled
+			},
+			create: func(int) (CreateResult, error) { return CreateResult{Requested: true}, nil },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stop := runPostWrite(t, ext, "", nil)
+			defer stop()
+
+			require.Len(t, ext.waitObserves(2, window), 2, "precondition: the confirmation Observe ran")
+			time.Sleep(window)
+			require.Equal(t, []bool{false, true}, ext.flags(), "scheduled Observe false, confirmation true, nothing else")
+		})
+	}
+}
+
+// A failed Update never yields a true: its retry is an Update, not a confirmation.
+func TestPostWriteObserve_FailedUpdateNeverFlagged(t *testing.T) {
+	ext := &postWriteClient{
+		observe: func(int) ExternalObservation { return postWriteDrift },
+		update:  func(int) error { return errors.New("vendor said no") },
+	}
+	stop := runPostWrite(t, ext, "", fixedDelayLimiter{d: 20 * time.Second})
+	defer stop()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for len(ext.times(&ext.updates)) == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.Len(t, ext.times(&ext.updates), 1, "precondition: the failing update ran")
+	time.Sleep(window)
+	require.Equal(t, []bool{false}, ext.flags())
+}
+
+// A withheld Update is no write: no confirmation, so never a true.
+func TestPostWriteObserve_WithheldUpdateNeverFlagged(t *testing.T) {
+	ext := &postWriteClient{
+		observe: func(int) ExternalObservation { return postWriteDrift },
+		update:  func(int) error { return nil },
+	}
+	stop := runPostWrite(t, ext, "observe", nil)
+	defer stop()
+
+	require.Len(t, ext.waitObserves(1, 5*time.Second), 1, "precondition: the observe ran")
+	time.Sleep(window)
+	require.Equal(t, []bool{false}, ext.flags())
+}
+
+// Per pass: the value follows the event's PostWrite flag exactly (a resync or watch Observe is
+// PostWrite=false), and the helpers round-trip.
+func TestPostWriteObserve_ContextFollowsTheEventFlag(t *testing.T) {
+	require.False(t, IsPostWriteObserve(context.Background()))
+	require.True(t, IsPostWriteObserve(WithPostWriteObserve(context.Background())))
+
+	for _, postWrite := range []bool{false, true} {
+		ext := &postWriteClient{observe: func(int) ExternalObservation { return settled }}
+		ctrl, evt, _ := gateController(t, nil, ext)
+		t.Cleanup(ctrl.queue.ShutDown)
+		evt.PostWrite = postWrite
+		require.NoError(t, ctrl.processItem(context.Background(), evt))
+		require.Equal(t, []bool{postWrite}, ext.flags())
 	}
 }
