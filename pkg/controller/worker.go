@@ -104,7 +104,9 @@ const (
 const (
 	errGetManaged               = "cannot get managed resource"
 	errUpdateManagedAnnotations = "cannot update managed resource annotations"
-	// errCreateIncomplete is the operator's whole instruction set for an unanswerable existence check,
+	// errCreateIncomplete is the operator's whole instruction set for an unanswerable existence check
+	// on an object whose management decision allows Delete (otherwise errCreateIncompleteNoDelete, whose
+	// deletion clause is true for it),
 	// so it says the three things that cost a consumer 58 minutes of a hung `kubectl delete` (#107):
 	// deletion waits on it too; it clears BY ITSELF on the first resync whose check answers (the gate
 	// returns nil and the object is re-examined every resync); and removing the annotation is only for
@@ -120,12 +122,25 @@ const (
 		"clearing by itself once the existence check answers - remove the " + meta.AnnotationKeyExternalCreatePending +
 		" annotation only if that check can never answer, and only after verifying that the external resource does NOT exist: " +
 		"removing it enqueues a create immediately (oasgen-provider#674), so removing it while the resource exists creates a duplicate"
+	// errCreateIncompleteNoDelete is errCreateIncomplete for an object whose management decision does NOT
+	// allow Delete (a management policy without delete, or an API that declares no delete verb). For
+	// that object the deletion clause of errCreateIncomplete is false: the verb gate releases the
+	// finalizer at once, before the create outcome is looked at, and keeps the external resource
+	// (Warning DeleteNotDeclared). Everything else is byte-identical, including the needle, which sits in
+	// ONE literal here too (TestConsumerNeedlesStayInOneLiteral). Chosen by createIncompleteMessage.
+	errCreateIncompleteNoDelete = "cannot determine creation result; reconciliation waits for it (deleting this object releases it immediately and keeps the external resource, because its management policy or API declares no delete), and it is checked again on every resync, " +
+		"clearing by itself once the existence check answers - remove the " + meta.AnnotationKeyExternalCreatePending +
+		" annotation only if that check can never answer, and only after verifying that the external resource does NOT exist: " +
+		"removing it enqueues a create immediately (oasgen-provider#674), so removing it while the resource exists creates a duplicate"
 	// errCreatePendingUndetermined is the MARKED counterpart of errCreateIncomplete, and it exists
 	// because that string's remediation is destructive for exactly the case a handler marks transient:
 	// it tells an operator to remove the create-pending annotation, which hands the resource back to a
 	// reconciler that will create it again. For a refusal the handler has declared transient, the
 	// correct instruction is to do nothing. Deliberately names no annotation and asks for no action.
 	errCreatePendingUndetermined = "a create is pending: its outcome could not be determined on this pass and is checked again; reconciliation and deletion wait until it is known"
+	// errCreatePendingUndeterminedNoDelete is errCreatePendingUndetermined for an object that may not be
+	// deleted (see errCreateIncompleteNoDelete): deletion does not wait.
+	errCreatePendingUndeterminedNoDelete = "a create is pending: its outcome could not be determined on this pass and is checked again; reconciliation waits until it is known (deleting this object releases it immediately and keeps the external resource, because its management policy or API declares no delete)"
 	// errCreateUnanswerable is errCreateIncomplete for a check the handler has declared can NEVER answer
 	// (#119). "Clearing by itself" would be false here, so it says so, and names the two ways out
 	// instead. Removing the annotation is the destructive one, so it comes with its precondition.
@@ -893,10 +908,10 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 				// destructive intervention this branch exists to avoid, and putting it in the message for
 				// a refusal the handler just called transient would instruct an operator to cause the
 				// duplicate. The correct instruction here is to do nothing, so the text asks for nothing.
-				if handled, eerr := c.escalateCreateOutcome(ctx, el, obsErr, fmt.Errorf("%s: %w", errCreatePendingUndetermined, obsErr), lg); handled {
+				if handled, eerr := c.escalateCreateOutcome(ctx, el, obsErr, fmt.Errorf("%s: %w", createPendingUndeterminedMessage(mgmt), obsErr), mgmt.May(managementpolicy.Delete), lg); handled {
 					return eerr
 				}
-				wrapped := fmt.Errorf("%s: %w", errCreatePendingUndetermined, obsErr)
+				wrapped := fmt.Errorf("%s: %w", createPendingUndeterminedMessage(mgmt), obsErr)
 				lg.Info("Existence is undetermined on this pass and the handler declared it transient; "+
 					"requeueing rather than reporting an unknown create outcome", "error", obsErr.Error())
 				c.recordEvent(el, event.Warning(reasonCreateOutcomePending, actionProcessEvent, wrapped))
@@ -966,11 +981,12 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			}
 			// #140: the unmarked refusal escalates the same way (after the bound, or at once while
 			// deleting), and keeps its own return (nil: the resync re-checks).
-			if handled, eerr := c.escalateCreateOutcome(ctx, el, obsErr, nil, lg); handled {
+			if handled, eerr := c.escalateCreateOutcome(ctx, el, obsErr, nil, mgmt.May(managementpolicy.Delete), lg); handled {
 				return eerr
 			}
-			wrapped := fmt.Errorf("%s: %w", errCreateIncomplete, obsErr)
-			lg.Warn(errCreateIncomplete, "error", obsErr.Error())
+			incompleteMsg := createIncompleteMessage(mgmt)
+			wrapped := fmt.Errorf("%s: %w", incompleteMsg, obsErr)
+			lg.Warn(incompleteMsg, "error", obsErr.Error())
 			c.recordEvent(el, event.Warning(reasonCannotInitialize, actionProcessEvent, wrapped))
 
 			err = setConditions(el,

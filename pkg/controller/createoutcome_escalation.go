@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/krateo-platformops/plumbing/kubeutil/event"
+	"github.com/krateo-platformops/plumbing/managementpolicy"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/logging"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/meta"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/tools"
@@ -22,6 +23,24 @@ import (
 // Controller.createOutcomeUnresolvedAfter; the decision path reads that, never this. NOT measured
 // against any vendor.
 const createOutcomeUnresolvedAfter = 15 * time.Minute
+
+// createIncompleteMessage is errCreateIncomplete, or its no-delete variant when the object's management
+// decision does not allow Delete: the same decision the verb gate uses, so the message cannot claim a
+// wait the gate does not impose.
+func createIncompleteMessage(mgmt managementpolicy.Decision) string {
+	if mgmt.May(managementpolicy.Delete) {
+		return errCreateIncomplete
+	}
+	return errCreateIncompleteNoDelete
+}
+
+// createPendingUndeterminedMessage is the same choice for errCreatePendingUndetermined.
+func createPendingUndeterminedMessage(mgmt managementpolicy.Decision) string {
+	if mgmt.May(managementpolicy.Delete) {
+		return errCreatePendingUndetermined
+	}
+	return errCreatePendingUndeterminedNoDelete
+}
 
 // maxCreateOutcomeUnresolvedAfter is the longest Options.CreateOutcomeUnresolvedAfter New accepts: the
 // same cap as the recovery grace period, so a unit mistake cannot disable the escalation for days.
@@ -50,6 +69,13 @@ const (
 	msgCreateOutcomeUnresolved = "the create outcome is unresolved: " + meta.AnnotationKeyExternalCreatePending +
 		" was set at %s (%s ago) and no existence check since has determined whether the external resource exists. " +
 		"Checks continue on every resync, and an answer ends this state; until then reconciliation and deletion wait. " +
+		waysOut + "which enqueues a create."
+	// msgCreateOutcomeUnresolvedNoDelete is the same for an object that may not be deleted: its deletion
+	// does not wait (the verb gate releases the finalizer first), so the text says that instead.
+	msgCreateOutcomeUnresolvedNoDelete = "the create outcome is unresolved: " + meta.AnnotationKeyExternalCreatePending +
+		" was set at %s (%s ago) and no existence check since has determined whether the external resource exists. " +
+		"Checks continue on every resync, and an answer ends this state; until then reconciliation waits " +
+		"(deleting this object releases it immediately and keeps the external resource, because its management policy or API declares no delete). " +
 		waysOut + "which enqueues a create."
 	msgDeletionWaitsOnCreateOutcome = "deletion is blocked: this object is being deleted while " + meta.AnnotationKeyExternalCreatePending +
 		" (set at %s, %s ago) is still unanswered, so whether the external resource exists is unknown. " +
@@ -131,7 +157,7 @@ func createOutcomeMessages(format string, pending time.Time, age time.Duration, 
 // One Warning event and one Info log line per TRANSITION, decided by whether the stored Ready already
 // carries the reason, and sent only after the status write succeeded: a failed write leaves the
 // transition unrecorded, so the retry reports it once.
-func (c *Controller) escalateCreateOutcome(ctx context.Context, el *unstructured.Unstructured, obsErr, retErr error, lg logging.Logger) (bool, error) {
+func (c *Controller) escalateCreateOutcome(ctx context.Context, el *unstructured.Unstructured, obsErr, retErr error, mayDelete bool, lg logging.Logger) (bool, error) {
 	pending := meta.GetExternalCreatePending(el)
 	age := time.Since(pending)
 
@@ -148,6 +174,9 @@ func (c *Controller) escalateCreateOutcome(ctx context.Context, el *unstructured
 		makeCond = condition.DeletionWaitsOnCreateOutcome
 	case age > c.createOutcomeUnresolvedAfter || IsExistenceAbsenceUnconfirmable(obsErr):
 		reason, format, evReason, logMsg = condition.ReasonCreateOutcomeUnresolved, msgCreateOutcomeUnresolved, reasonCreateOutcomeUnresolved, logCreateOutcomeEscalated
+		if !mayDelete {
+			format = msgCreateOutcomeUnresolvedNoDelete
+		}
 		makeCond = condition.CreateOutcomeUnresolved
 	default:
 		return false, nil

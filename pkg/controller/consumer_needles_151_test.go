@@ -58,6 +58,7 @@ func TestConsumerNeedlesStayInOneLiteral(t *testing.T) {
 		runtime string
 	}{
 		{"errCreateIncomplete", "checked again on every resync", errCreateIncomplete},
+		{"errCreateIncompleteNoDelete", "checked again on every resync", errCreateIncompleteNoDelete},
 		{"errCreateUnanswerable", "and never will", errCreateUnanswerable},
 	}
 	for _, c := range cases {
