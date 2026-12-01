@@ -117,6 +117,7 @@ func createOutcomeMessages(format string, pending time.Time, age time.Duration, 
 //
 //	deleting (deletionTimestamp set)  => Ready=False/DeletionWaitsOnCreateOutcome, at once
 //	age of the marker > the bound     => Ready=False/CreateOutcomeUnresolved
+//	obsErr is absence-unconfirmable   => Ready=False/CreateOutcomeUnresolved at once, whatever the age (#153)
 //	otherwise                         => not handled; the caller's existing report stands
 //
 // The deleting arm has NO bound: measured on three runs, Ready never changed during a blocked delete
@@ -145,7 +146,7 @@ func (c *Controller) escalateCreateOutcome(ctx context.Context, el *unstructured
 	case meta.WasDeleted(el):
 		reason, format, evReason, logMsg = condition.ReasonDeletionWaitsOnCreateOutcome, msgDeletionWaitsOnCreateOutcome, reasonDeletionWaitsOnCreateOutcome, logDeletionWaitingOnCreateOutcome
 		makeCond = condition.DeletionWaitsOnCreateOutcome
-	case age > c.createOutcomeUnresolvedAfter:
+	case age > c.createOutcomeUnresolvedAfter || IsExistenceAbsenceUnconfirmable(obsErr):
 		reason, format, evReason, logMsg = condition.ReasonCreateOutcomeUnresolved, msgCreateOutcomeUnresolved, reasonCreateOutcomeUnresolved, logCreateOutcomeEscalated
 		makeCond = condition.CreateOutcomeUnresolved
 	default:
