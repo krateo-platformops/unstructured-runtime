@@ -1357,7 +1357,11 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 	// StartAct before it does, which writes the marker on el and joins the upstream trace; a
 	// marker conflict comes back as its error and requeues quietly below (statusConflict).
 	tracePassFrom(ctx).observing(el)
-	observation, actionErr := c.externalClient.Observe(ctx, el)
+	observeCtx := ctx
+	if postWrite {
+		observeCtx = WithPostWriteObserve(ctx)
+	}
+	observation, actionErr := c.externalClient.Observe(observeCtx, el)
 	// The handler's RecheckAfter is honoured on every NIL return from here on, and only there.
 	defer func() {
 		if retErr == nil {
