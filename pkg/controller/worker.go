@@ -206,7 +206,7 @@ func (c *Controller) externalResourceExists(ctx context.Context, el *unstructure
 
 	obs, err := c.externalClient.Observe(ctx, el)
 	if err != nil {
-		return false, err
+		return false, plainErrorOutsideObserve(err)
 	}
 	return obs.ResourceExists, nil
 }
@@ -1386,11 +1386,19 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 	}()
 	if c.metrics != nil {
 		c.metrics.RecordObserveDuration(ctx, time.Since(start))
-		if actionErr != nil {
+		if actionErr != nil && !isRequeueAfter(actionErr) {
 			c.metrics.IncObserveFailure(ctx)
 		}
 	}
 	if actionErr != nil {
+		// A handler's RequeueAfter (see RequeueAfter): a transient condition the handler verified
+		// itself. Not an error and not an assessment, so nothing is written to the object, no event is
+		// recorded, and handleErr honours the requeue without a retry-budget cost.
+		if after, ok := IsRequeueAfter(actionErr); ok {
+			log.Info("Observe deferred by the handler; nothing recorded on the object",
+				"requeueAfter", after.String(), "cause", errors.Unwrap(actionErr))
+			return actionErr
+		}
 		// A lost status race is not an error: requeue quietly, record nothing (#359).
 		if statusConflict(actionErr) {
 			log.Debug("Status write lost a race to a newer write; requeueing to recompute", "error", actionErr.Error())
@@ -1776,6 +1784,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 	} else {
 		created, actionErr = CreateResult{Requested: true}, c.externalClient.Create(actCtx, el)
 	}
+	actionErr = plainErrorOutsideObserve(actionErr)
 	telemetry.RecordSpanError(act, actionErr)
 	act.End()
 	if c.metrics != nil {
@@ -1996,7 +2005,7 @@ func (c *Controller) handleUpdate(ctx context.Context, ref objectref.ObjectRef) 
 	if merr != nil {
 		return merr
 	}
-	actionErr := c.externalClient.Update(actCtx, el)
+	actionErr := plainErrorOutsideObserve(c.externalClient.Update(actCtx, el))
 	telemetry.RecordSpanError(act, actionErr)
 	act.End()
 	if c.metrics != nil {
@@ -2087,7 +2096,7 @@ func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef) 
 	if merr != nil {
 		return merr
 	}
-	actionErr := c.externalClient.Delete(actCtx, el)
+	actionErr := plainErrorOutsideObserve(c.externalClient.Delete(actCtx, el))
 	telemetry.RecordSpanError(act, actionErr)
 	act.End()
 	if c.metrics != nil {
@@ -2381,9 +2390,19 @@ func (c *Controller) enqueueFollowUp(item ctrlevent.Event) {
 type requeueAfter struct {
 	after    time.Duration
 	priority int
+	// cause is what a handler said it is waiting out (RequeueAfter); nil for the runtime's own
+	// requeues. Unwrap exposes it so errors.Is and errors.As see through the requeue.
+	cause error
 }
 
-func (r *requeueAfter) Error() string { return fmt.Sprintf("requeue after %s", r.after) }
+func (r *requeueAfter) Error() string {
+	if r.cause != nil {
+		return fmt.Sprintf("requeue after %s: %v", r.after, r.cause)
+	}
+	return fmt.Sprintf("requeue after %s", r.after)
+}
+
+func (r *requeueAfter) Unwrap() error { return r.cause }
 
 // releaseUnanswerableOnDelete removes this controller's finalizer from an object being deleted whose
 // existence check is permanently unanswerable (#119), without calling the handler's Delete, and records
