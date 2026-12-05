@@ -526,3 +526,17 @@ func ReconcilePaused() metav1.Condition {
 		Reason:             ReasonReconcilePaused,
 	}
 }
+
+// CreateWithheld is Ready=False/CreateWithheldByPolicy (#110, D4): the external resource is absent and
+// krateo.io/management-policy withholds create, so nothing will create it until a person changes the
+// annotation. Verdict failed: waiting does not help. The reason literal is plumbing managementpolicy's,
+// the one provider-runtime and core-provider's composition-dynamic-controller write.
+func CreateWithheld(message string) metav1.Condition {
+	return metav1.Condition{
+		Type:               TypeReady,
+		Status:             metav1.ConditionFalse,
+		LastTransitionTime: metav1.Now(),
+		Reason:             managementpolicy.ReasonCreateWithheld,
+		Message:            message,
+	}
+}

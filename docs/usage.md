@@ -209,6 +209,13 @@ A verb the API does not declare is withheld whatever the annotation says, and re
 
 Only the API's author can change these, by declaring the verb; the annotation cannot.
 
+When the API declares the verb but the annotation withholds create on an absent resource (`observe`,
+`observe-delete`, `observe,update`, ...), the object reports `Ready=False/CreateWithheldByPolicy`
+(#110 D4; message names the annotation value and how to allow create), alongside Synced
+(`Synced=False/ReconcileError` for observe-only, which also returns the error; `Synced=True` otherwise).
+A handler that already returned Ready=False/CreateWithheldByPolicy keeps its own message; any other
+handler Ready for that pass is replaced. The runtime writes no `status.observedGeneration` on these passes.
+
 ## Who consumes it
 
 Krateo's `composition-dynamic-controller` (the per-CompositionDefinition
