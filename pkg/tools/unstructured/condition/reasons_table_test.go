@@ -61,6 +61,7 @@ var constructorTable = map[string]func() metav1.Condition{
 	"Unavailable":                  Unavailable,
 	"Creating":                     Creating,
 	"ReadyPaused":                  ReadyPaused,
+	"ReadyPausedPending":           func() metav1.Condition { return ReadyPausedPending(1) },
 	"ObserveFailed":                func() metav1.Condition { return ObserveFailed("m") },
 	"CreateOutcomeUnknown":         func() metav1.Condition { return CreateOutcomeUnknown("m") },
 	"CreateOutcomeUnanswerable":    func() metav1.Condition { return CreateOutcomeUnanswerable("m") },
@@ -434,6 +435,10 @@ func TestReadyReasonsChecksFireOnMutants(t *testing.T) {
 			i := find(d.Rows, "CreateNotDeclared", "Ready")
 			d.Rows = append(d.Rows[:i], d.Rows[i+1:]...)
 		}, "has no row for it"},
+		{"duplicate (type, status, reason) triple", func(d *tableDoc) {
+			// ReconcilePaused is legitimately two rows (True and Unknown); the SAME triple twice is not.
+			d.Rows = append(d.Rows, d.Rows[find(d.Rows, "ReconcilePaused", "Ready")])
+		}, "duplicate row Ready/True/ReconcilePaused"},
 		{"bogus row added", func(d *tableDoc) {
 			d.Rows = append(d.Rows, reasonRow{Type: "Ready", Status: "False", Reason: "Bogus", Writer: tableWriter, ClearsBy: "outside"})
 		}, "not emitted by any constructor"},

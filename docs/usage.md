@@ -135,7 +135,7 @@ annotations are defined by plumbing's `managementpolicy` package, shared with pr
 
 | Annotation | Meaning |
 |---|---|
-| `krateo.io/paused: "true"` | pause reconciliation (condition `ReconcilePaused`); remove to resume |
+| `krateo.io/paused: "true"` | pause reconciliation (condition `ReconcilePaused`; Ready is `Unknown/ReconcilePaused` while a spec change is pending, see `status.observedGeneration` below); remove to resume |
 | `krateo.io/deletion-policy: orphan\|delete` | on CR delete, leave or delete the external resource (default: delete). Any other value (`orphaned`, `Orphan`, ...) **keeps** it |
 | `krateo.io/management-policy` | the verbs the runtime may perform: a comma-separated set such as `observe,create`, or one of `default`, `observe`, `observe-create-update`, `observe-delete` (below) |
 | `krateo.io/external-name` | name of the resource on the external system |
@@ -215,6 +215,30 @@ When the API declares the verb but the annotation withholds create on an absent 
 (`Synced=False/ReconcileError` for observe-only, which also returns the error; `Synced=True` otherwise).
 A handler that already returned Ready=False/CreateWithheldByPolicy keeps its own message; any other
 handler Ready for that pass is replaced. The runtime writes no `status.observedGeneration` on these passes.
+
+## `status.observedGeneration` (core-provider#831)
+
+`status.observedGeneration` means "the generation the stored conditions describe, refusals included".
+A reader that trusts Ready once `observedGeneration == metadata.generation` (plumbing's helm4 Krateo
+reader does) reads a false green if the stamp lands without its Ready, so the runtime only ever writes
+the stamp **in the same status patch as the conditions it describes**, and never lowers it.
+
+- **Handlers opt in.** `ExternalObservation.ObservedGeneration` and `CreateResult.ObservedGeneration`
+  (an `int64`; zero is no stamp, which every existing handler keeps). It is written with the returned
+  `Conditions`, and only when they carry a `Ready`; otherwise the stamp is dropped. Set it only on a
+  pass that judged the spec, not on a transient error, `Creating`, `ObserveFailed` or `Deleting`.
+  `Update` returns no result, so it has no hook.
+- **The runtime stamps its own verdicts**, `Ready=False/CreateNotDeclared` and
+  `Ready=True/UpdateNotDeclared`, with `metadata.generation`, on the condition and on the status.
+- **The pause.** While `krateo.io/paused` is set and a spec change is pending behind it
+  (`metadata.generation` ahead of `status.observedGeneration`), Ready is
+  `Unknown/ReconcilePaused` and the generation is stamped in the same patch; the message says the
+  latest change is applied when the pause is removed. A stored `Ready=Unknown/ReconcilePaused` keeps
+  counting as pending after the stamp makes the generations equal, until the annotation is removed.
+  With nothing pending, Ready stays `True/ReconcilePaused` with no stamp.
+- **Conditions keep their own `observedGeneration`.** `GetConditions` used to drop
+  `metav1.Condition.ObservedGeneration`, so `SetConditions` erased it on the next write; it now
+  round-trips.
 
 ## Condition reasons: the writer table
 

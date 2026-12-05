@@ -135,6 +135,11 @@ type CreateResult struct {
 	// Return them, don't write them: a status write from inside the call leaves the runtime's copy
 	// at a stale resourceVersion (core-provider#258). Nil and empty are equivalent.
 	Conditions []metav1.Condition
+	// ObservedGeneration: as on ExternalObservation (core-provider#831). When greater than zero and
+	// Conditions carry a Ready, status.observedGeneration is written in the same patch as them, never
+	// lowered, on every path that applies Conditions (success, not requested, and a failed create's
+	// own Ready). Zero is no stamp. Update returns no result, so it has no equivalent.
+	ObservedGeneration int64
 }
 
 // A ResultCreator tells the runtime whether its create requested anything.
@@ -206,6 +211,23 @@ type ExternalObservation struct {
 	// Applied with Upsert semantics, keyed on Type, so a handler owns the condition types it
 	// returns and the runtime continues to own Synced.
 	Conditions []metav1.Condition
+
+	// ObservedGeneration, when greater than zero, asks the runtime to write
+	// status.observedGeneration with these Conditions, IN THE SAME status patch (core-provider#831).
+	// observedGeneration then means "the generation the stored conditions describe, refusals
+	// included", and a reader that trusts Ready once observedGeneration == metadata.generation relies
+	// on the two never being written apart.
+	//
+	// The runtime NEVER LOWERS an observedGeneration the object already carries. It writes the stamp
+	// only on a patch that carries a Ready from Conditions: a handler that sets it without returning a
+	// Ready has not said what it judged, so the stamp is dropped and nothing is written. Set the
+	// metav1.Condition.ObservedGeneration of each returned condition yourself; those persist as
+	// returned.
+	//
+	// Zero is no stamp and is exactly the behaviour every existing handler has. Set it only on a pass
+	// that judged the spec: not on a transient error, a Creating or a Deleting. The pause and the
+	// not-declared verdicts are the runtime's own and are stamped by the runtime.
+	ObservedGeneration int64
 }
 
 type ListWatcherConfiguration struct {

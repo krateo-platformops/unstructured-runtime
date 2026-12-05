@@ -168,6 +168,30 @@ func ReadyPaused() metav1.Condition {
 	}
 }
 
+// ReadyPausedPending returns the Ready condition for a PAUSED resource whose spec has changed since
+// the last pass judged it (metadata.generation is ahead of status.observedGeneration), or that was
+// already reported this way and is still paused (core-provider#831).
+//
+// Status is UNKNOWN, not True. ReadyPaused says "available, merely not converging", which is a true
+// statement about the last judged spec; once a newer spec exists and the pause keeps it from being
+// applied, nothing has judged THAT spec, so Ready=True would be a verdict about a spec the object no
+// longer has. Unknown is the honest value, and it clears only when the pause annotation is removed
+// and a pass judges the new spec.
+//
+// The same reason string as ReadyPaused, distinguished by Status: the (type, status, reason) triple
+// is the identity of a row in docs/ready-reasons.json. observedGeneration is the generation the
+// runtime stamps in the same write; it is also this condition's own observedGeneration.
+func ReadyPausedPending(observedGeneration int64) metav1.Condition {
+	return metav1.Condition{
+		Type:               TypeReady,
+		Status:             metav1.ConditionUnknown,
+		ObservedGeneration: observedGeneration,
+		LastTransitionTime: metav1.Now(),
+		Reason:             ReasonReconcilePausedReady,
+		Message:            "Reconciliation is paused via the pause annotation; the latest change to the spec is applied when it is resumed",
+	}
+}
+
 // WithMessage returns c with its Message set, leaving Type, Status and Reason untouched.
 //
 // WHY A MESSAGE ON Ready AT ALL. The runtime's failure paths write Ready (Creating/Deleting) beside
