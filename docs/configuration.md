@@ -35,7 +35,7 @@ Functional options (`pkg/controller/builder/options.go`), all optional:
 | `WithMaxRetries(n)` | `5` | failed-event retries before it is dropped (next resync re-picks the object) |
 | `WithMetrics(metricsserver.Options)` | `BindAddress: "0"` (disabled) | Prometheus endpoint serving `/metrics`; an unspecified `BindAddress` in `metricsserver.Options` means `:8080` |
 | `WithTelemetryMetrics(m)` | nil (off) | OTel metrics handle from `telemetry.Setup` |
-| `WithWatchAnnotations(anns…)` | pause→Observe, external-create-pending deletion→Create | annotation-change → event-type triggers |
+| `WithWatchAnnotations(anns…)` | every plumbing `JudgedAnnotations()` key→Observe (any change); external-create-pending deletion→Create, its other changes→Observe | annotation-change → event-type triggers |
 | `WithActionEvent(action, evType)` | Created→Observe, Updated→Update, Deleted→Delete | remap which queue event a CR lifecycle action produces |
 | `WithPostWriteObserveAfter(d)` | `5s` | one Observe this long after a successful Create or Update, so Ready reflects the converged state instead of waiting for the resync (#155); clamped to `[1s, resync]`, negative or above `1h` makes Build fail |
 | `WithGracefulShutdownTimeout(d)` | `30s` | drain window after ctx cancel; `0` = abrupt, negative = wait forever; **must be below the pod's `terminationGracePeriodSeconds`** |

@@ -140,6 +140,13 @@ type CreateResult struct {
 	// lowered, on every path that applies Conditions (success, not requested, and a failed create's
 	// own Ready). Zero is no stamp. Update returns no result, so it has no equivalent.
 	ObservedGeneration int64
+
+	// ObservedAnnotationsDigest: as on ExternalObservation. The digest is of the object the handler
+	// judged; the runtime's own external-create-* marker writes in this pass come after the handler
+	// returns and are not in it, so the stamp differs from the live digest until the confirmation
+	// Observe (queued by the write, and by the marker's own watch event) re-stamps. That is the
+	// fail-safe direction. Empty is no stamp.
+	ObservedAnnotationsDigest string
 }
 
 // A ResultCreator tells the runtime whether its create requested anything.
@@ -228,6 +235,25 @@ type ExternalObservation struct {
 	// that judged the spec: not on a transient error, a Creating or a Deleting. The pause and the
 	// not-declared verdicts are the runtime's own and are stamped by the runtime.
 	ObservedGeneration int64
+
+	// ObservedAnnotationsDigest, when not empty, asks the runtime to write
+	// status.observedAnnotationsDigest with these Conditions, IN THE SAME status patch (the
+	// judged-annotations stamp): "the Ready stored by this write was decided with these annotations in
+	// view". Set it to conditions.JudgedAnnotationsDigest(judged.GetAnnotations()) where judged is the
+	// object this Observe JUDGED (the one it was handed, plus any listed annotation it wrote itself
+	// during the pass). It must NEVER be a digest of an object the handler re-fetched afterwards: that
+	// would stamp a concurrent human edit as judged, and a reader would then trust the old verdict
+	// against annotations it never saw. A stale digest only fails safe (the reader waits, and the
+	// watched edit queues a re-judgement).
+	//
+	// Like ObservedGeneration it is written only on a patch that carries a Ready from Conditions; a
+	// handler that sets it without returning a Ready has not said what it judged, so it is dropped.
+	// Set it only on a pass that judged: not on a transient error (the runtime does not stamp the
+	// error passes either). The runtime's own Ready verdicts (the pause, CreateNotDeclared,
+	// UpdateNotDeclared, CreateWithheldByPolicy) are stamped by the runtime, from the object it judged.
+	//
+	// Empty is no stamp and is exactly the behaviour every existing handler has.
+	ObservedAnnotationsDigest string
 }
 
 type ListWatcherConfiguration struct {

@@ -678,10 +678,15 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
+		// THE ANNOTATIONS STAMP (judged-annotations contract, rule 2b): the pause writes a Ready on
+		// BOTH branches (True kept, or Unknown while a spec change is pending), so it stamps under the
+		// #836 rule. `el` is the object this pass fetched and judged (the pause was decided from its
+		// annotations) and nothing re-fetches it before the write, so its digest is the judged one.
 		pauseOpts := tools.UpdateOptions{
-			Pluralizer:         c.pluralizer,
-			DynamicClient:      c.dynamicClient,
-			ObservedGeneration: pausedStamp,
+			Pluralizer:                c.pluralizer,
+			DynamicClient:             c.dynamicClient,
+			ObservedGeneration:        pausedStamp,
+			ObservedAnnotationsDigest: judgedDigest(el),
 		}
 		el, err := tools.PatchStatusConditions(ctx, el, pauseOpts)
 		if err != nil {
@@ -1380,6 +1385,16 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 	// #47 rather than folded in here.
 	deletedAtEntry := meta.WasDeleted(el)
 
+	// THE JUDGED OBJECT'S ANNOTATIONS (judged-annotations contract, rule 2). `el` here is the object
+	// the handler is about to judge. The success path below RE-FETCHES `el` after Observe, to have a
+	// fresh write target, so by the time the status is written `el` may carry an annotation edit the
+	// verdict never saw. The digest the runtime stamps on its own verdicts is therefore taken HERE, once,
+	// from the judged object, and never from the re-fetched one: a concurrent edit then reads
+	// stamp != live (the reader waits and the watched edit queues a re-judgement) instead of
+	// stamp == live (a fast fail on the old verdict). The error branch re-fetches too and stamps
+	// nothing.
+	judged := judgedDigest(el)
+
 	start := time.Now()
 	// #77: Observe is NOT an act for the runtime. A handler whose Observe applies changes calls
 	// StartAct before it does, which writes the marker on el and joins the upstream trace; a
@@ -1551,7 +1566,7 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		}
 		// The handler's observedGeneration rides this patch, with the conditions it describes
 		// (core-provider#831); statusOptions drops it when they carry no Ready.
-		updated, perr := tools.PatchStatusConditions(ctx, el, c.statusOptions(observation.ObservedGeneration, observation.Conditions))
+		updated, perr := tools.PatchStatusConditions(ctx, el, c.statusOptions(observation.ObservedGeneration, observation.ObservedAnnotationsDigest, observation.Conditions))
 		if perr != nil {
 			// Logged, not returned: failing the observe here would turn an unrecordable condition
 			// into a wedged resource, which is the shape the comment above this block warns about.
@@ -1590,18 +1605,24 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		passErr := errors.Wrap(errors.New(errExternalResourceNotExist), errReconcileObserve)
 		c.recordEvent(el, event.Warning(reasonAbsentUnderPolicy, actionObserveExternalResource, passErr))
 		conds := []metav1.Condition{condition.ReconcileError(passErr)}
+		// A REFUSAL PASS stamps only together with a Ready that states the refusal (rule 2b). The
+		// runtime's CreateWithheldByPolicy is exactly that, and it is a verdict about the management
+		// policy annotation. When the handler wrote that Ready itself, persistHandlerConditions above
+		// already carried its own stamp, and nothing here is stamped.
+		absentOpts := tools.UpdateOptions{
+			Pluralizer:    c.pluralizer,
+			DynamicClient: c.dynamicClient,
+		}
 		if ready, write := createWithheldReady(el, observation.Conditions); write && createWithheld {
 			conds = append(conds, ready)
+			absentOpts.ObservedAnnotationsDigest = judged
 		}
 		if err := setConditions(el, conds...); err != nil {
 			log.Error(err, "Cannot set condition")
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
-		if _, err := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
-		}); err != nil {
+		if _, err := tools.PatchStatusConditions(ctx, el, absentOpts); err != nil {
 			log.Error(err, "Cannot update status")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
 			return err
@@ -1676,20 +1697,30 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		// generation they judged (metadata.generation) on Ready and on status in this same write.
 		// Nothing else here is stamped: CreateWithheldByPolicy is a verdict about the annotation, not
 		// a judgment of the spec.
-		statusOpts := c.statusOptions(observation.ObservedGeneration, observation.Conditions)
+		//
+		// THE ANNOTATIONS STAMP, same write. A handler's own ObservedAnnotationsDigest rides with its
+		// conditions (statusOptions). Where the RUNTIME writes the Ready (the three refusals below,
+		// which are verdicts about the verbs and the management policy), the digest is the judged
+		// object's, captured before Observe: `el` has been re-fetched since, and its annotations are
+		// not the ones this verdict was decided with. A pass that writes no Ready (Synced only,
+		// updateWithheld) stamps nothing.
+		statusOpts := c.statusOptions(observation.ObservedGeneration, observation.ObservedAnnotationsDigest, observation.Conditions)
 		switch {
 		case createNotDeclared:
 			gen := el.GetGeneration()
 			err = setConditions(el, stampedReady(condition.CreateNotDeclared(createNotDeclaredMessage), gen))
 			statusOpts.ObservedGeneration = gen
+			statusOpts.ObservedAnnotationsDigest = judged
 		case createWithheld:
 			if ready, write := createWithheldReady(el, observation.Conditions); write {
 				err = setConditions(el, ready)
+				statusOpts.ObservedAnnotationsDigest = judged
 			}
 		case updateNotDeclared:
 			gen := el.GetGeneration()
 			err = setConditions(el, stampedReady(condition.UpdateNotDeclared(updateNotDeclaredMessage), gen))
 			statusOpts.ObservedGeneration = gen
+			statusOpts.ObservedAnnotationsDigest = judged
 		}
 		if err != nil {
 			log.Error(err, "Cannot set condition")
@@ -1880,7 +1911,9 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		}
 		// The handler's observedGeneration rides this patch only with a Ready of its own (the failed
 		// create's Creating is not stamped): statusOptions checks created.Conditions.
-		el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, created.Conditions))
+		// No annotations stamp on a failed create: an error pass never stamps (rule 2b), whatever Ready
+		// the handler returned with it.
+		el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, "", created.Conditions))
 		if err != nil {
 			log.Error(err, "Cannot update managed resource")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
@@ -1946,7 +1979,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, created.Conditions))
+	el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, created.ObservedAnnotationsDigest, created.Conditions))
 	if err != nil {
 		log.Error(err, "Cannot update status")
 		c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
@@ -1996,7 +2029,7 @@ func (c *Controller) createNotRequested(ctx context.Context, ref objectref.Objec
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	if el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, created.Conditions)); err != nil {
+	if el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, created.ObservedAnnotationsDigest, created.Conditions)); err != nil {
 		log.Error(err, "Cannot update status")
 		c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
 		return err
