@@ -106,7 +106,7 @@
       "type": "Ready",
       "status": "Unknown",
       "writer": "unstructured-runtime",
-      "clearsBy": "outside"
+      "clearsBy": "deliberate"
     }
   ]
 }
