@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -151,6 +152,83 @@ func checkRows(rows []reasonRow) []string {
 func TestReadyReasonsTableMatchesConstructors(t *testing.T) {
 	if errs := checkRows(loadRows(t)); len(errs) > 0 {
 		t.Fatalf("docs/ready-reasons.json is out of step with pkg/tools/unstructured/condition:\n  %s", strings.Join(errs, "\n  "))
+	}
+}
+
+const fieldsDocPath = "../../../../docs/ready-reasons.md"
+
+var rowFields = []string{"type", "reason", "status", "writer", "clearsBy", "since", "meaning", "why"}
+
+// provenance reads the two field lists from the header note next to the table. Missing header, a
+// field the rows do not have, or a row field left unclassified is an error.
+func provenance(note string, rows []string) []string {
+	var errs []string
+	lists := map[string][]string{}
+	for _, line := range strings.Split(note, "\n") {
+		for _, tag := range []string{"Derived and test-checked:", "Hand-asserted and checked only cross-repo"} {
+			if strings.HasPrefix(strings.TrimPrefix(line, "- "), tag) {
+				names := line
+				if i := strings.Index(names, "("); i >= 0 {
+					names = names[:i] // the parenthesis is prose
+				}
+				for i, seg := range strings.Split(names, "`") {
+					if i%2 == 1 {
+						lists[tag] = append(lists[tag], seg)
+					}
+				}
+			}
+		}
+	}
+	have := map[string]bool{}
+	for _, f := range rows {
+		have[f] = true
+	}
+	classified := map[string]bool{}
+	for _, tag := range []string{"Derived and test-checked:", "Hand-asserted and checked only cross-repo"} {
+		if len(lists[tag]) == 0 {
+			errs = append(errs, "header note lacks the list starting "+tag)
+		}
+		for _, f := range lists[tag] {
+			if !have[f] {
+				errs = append(errs, "header lists field "+f+" which the rows do not have")
+			}
+			classified[f] = true
+		}
+	}
+	for f := range have {
+		if !classified[f] {
+			errs = append(errs, "row field "+f+" is in neither provenance list")
+		}
+	}
+	sort.Strings(errs)
+	return errs
+}
+
+func TestReadyReasonsFieldProvenanceHeader(t *testing.T) {
+	raw, err := os.ReadFile(fieldsDocPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs := provenance(string(raw), rowFields); len(errs) > 0 {
+		t.Fatalf("docs/ready-reasons.md: %s", strings.Join(errs, "; "))
+	}
+	// the field list the header is checked against must be the struct the JSON is decoded into
+	var want []string
+	rt := reflect.TypeOf(reasonRow{})
+	for i := 0; i < rt.NumField(); i++ {
+		want = append(want, strings.Split(rt.Field(i).Tag.Get("json"), ",")[0])
+	}
+	if strings.Join(want, ",") != strings.Join(rowFields, ",") {
+		t.Fatalf("rowFields %v out of step with reasonRow %v", rowFields, want)
+	}
+	for name, mutant := range map[string]string{
+		"header missing":     "",
+		"bogus field listed": string(raw) + "\n- Derived and test-checked: `type`, `bogus`\n",
+		"field unclassified": strings.Replace(string(raw), "`clearsBy`, ", "", 1),
+	} {
+		if len(provenance(mutant, rowFields)) == 0 {
+			t.Errorf("mutant %q was not caught", name)
+		}
 	}
 }
 

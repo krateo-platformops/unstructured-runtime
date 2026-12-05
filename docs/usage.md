@@ -218,7 +218,7 @@ handler Ready for that pass is replaced. The runtime writes no `status.observedG
 
 ## Condition reasons: the writer table
 
-`docs/ready-reasons.json` is this runtime's machine-readable table of every condition it can
+`docs/ready-reasons.json` (field provenance: `docs/ready-reasons.md`) is this runtime's machine-readable table of every condition it can
 write (type, status, reason), the `unstructured-runtime` writer's contribution to the cross-repo
 registry of Krateo condition reasons that plumbing assembles. Each row carries `since` (first
 release), `meaning`, and:
