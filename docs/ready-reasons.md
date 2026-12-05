@@ -1,3 +1,12 @@
+---
+type: Reference
+title: unstructured-runtime — ready-reasons.json field provenance
+description: Which fields of docs/ready-reasons.json a local test checks and which are hand-asserted.
+resource: github.com/krateo-platformops/unstructured-runtime
+tags: [conditions, reasons, registry]
+timestamp: 2026-12-05T00:00:00Z
+---
+
 # ready-reasons.json: which fields a local test checks
 
 `ready-reasons.json` is a bare array (the registry's row format), so the field provenance lives here.
