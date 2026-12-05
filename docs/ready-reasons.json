@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "writer": "unstructured-runtime",
+  "_fields": {
+    "derived": [
+      "type",
+      "status",
+      "reason",
+      "writer"
+    ],
+    "asserted": [
+      "clearsBy"
+    ]
+  },
+  "reasons": [
+    {
+      "reason": "Available",
+      "type": "Ready",
+      "status": "True",
+      "writer": "unstructured-runtime"
+    },
+    {
+      "reason": "ReconcilePaused",
+      "type": "Ready",
+      "status": "True",
+      "writer": "unstructured-runtime"
+    },
+    {
+      "reason": "UpdateNotDeclared",
+      "type": "Ready",
+      "status": "True",
+      "writer": "unstructured-runtime"
+    },
+    {
+      "reason": "CreateNotDeclared",
+      "type": "Ready",
+      "status": "False",
+      "writer": "unstructured-runtime",
+      "clearsBy": "outside"
+    },
+    {
+      "reason": "CreateOutcomeUnanswerable",
+      "type": "Ready",
+      "status": "False",
+      "writer": "unstructured-runtime",
+      "clearsBy": "outside"
+    },
+    {
+      "reason": "CreateOutcomeUnknown",
+      "type": "Ready",
+      "status": "False",
+      "writer": "unstructured-runtime",
+      "clearsBy": "controller"
+    },
+    {
+      "reason": "CreateOutcomeUnresolved",
+      "type": "Ready",
+      "status": "False",
+      "writer": "unstructured-runtime",
+      "clearsBy": "outside"
+    },
+    {
+      "reason": "CreateWithheldByPolicy",
+      "type": "Ready",
+      "status": "False",
+      "writer": "unstructured-runtime",
+      "clearsBy": "outside"
+    },
+    {
+      "reason": "Creating",
+      "type": "Ready",
+      "status": "False",
+      "writer": "unstructured-runtime",
+      "clearsBy": "controller"
+    },
+    {
+      "reason": "Deleting",
+      "type": "Ready",
+      "status": "False",
+      "writer": "unstructured-runtime",
+      "clearsBy": "controller"
+    },
+    {
+      "reason": "DeletionWaitsOnCreateOutcome",
+      "type": "Ready",
+      "status": "False",
+      "writer": "unstructured-runtime",
+      "clearsBy": "outside"
+    },
+    {
+      "reason": "Unavailable",
+      "type": "Ready",
+      "status": "False",
+      "writer": "unstructured-runtime",
+      "clearsBy": "controller"
+    },
+    {
+      "reason": "ObserveFailed",
+      "type": "Ready",
+      "status": "Unknown",
+      "writer": "unstructured-runtime",
+      "clearsBy": "controller"
+    },
+    {
+      "reason": "ZeroEvidence",
+      "type": "Ready",
+      "status": "Unknown",
+      "writer": "unstructured-runtime",
+      "clearsBy": "outside"
+    }
+  ]
+}
