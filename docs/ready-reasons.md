@@ -1,5 +1,5 @@
 ---
-type: Reference
+type: API
 title: unstructured-runtime — ready-reasons.json, with since, meaning and why
 description: Human table behind docs/ready-reasons.json, the unstructured-runtime writer table of condition reasons; carries since, meaning and the why of every clearsBy.
 resource: github.com/krateo-platformops/unstructured-runtime
