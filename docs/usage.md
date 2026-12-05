@@ -216,6 +216,25 @@ When the API declares the verb but the annotation withholds create on an absent 
 A handler that already returned Ready=False/CreateWithheldByPolicy keeps its own message; any other
 handler Ready for that pass is replaced. The runtime writes no `status.observedGeneration` on these passes.
 
+## Condition reasons: the writer table
+
+`docs/ready-reasons.json` (`schemaVersion`, `writer`, `reasons`; the human table with since, meaning and why is `docs/ready-reasons.md`) is this runtime's machine-readable table of every condition it can
+write (type, status, reason), the `unstructured-runtime` writer's contribution to the cross-repo
+registry of Krateo condition reasons that plumbing assembles. Each row carries exactly
+`reason`, `type`, `status`, `writer` and `clearsBy`; `since`, `meaning` and `why` are in the md table.
+
+- `clearsBy`, **present if and only if `status != "True"`** (the registry holds Ready rows only; the Synced rows are in the md table for humans):
+  - `controller`: clears by the controller's own retry or time;
+  - `outside`: needs a person or operator to change credentials, policy, config or a definition;
+  - `spec`: needs a change to the object's own spec;
+  - `deliberate`: an indefinite state the owner chose and declared (never "we gave up").
+- `why` (in the md table) on every not-True row: the code path, and whether a retry alone ever succeeds.
+
+`pkg/tools/unstructured/condition/reasons_table_test.go` calls every constructor and fails when a
+row's type, status or reason differs from what a constructor returns, when a constructor has no row,
+when a row has no constructor, or when the `clearsBy` rule, its enum or `writer` is violated. A new
+constructor therefore needs a row in the table and an entry in the test's constructor table.
+
 ## Who consumes it
 
 Krateo's `composition-dynamic-controller` (the per-CompositionDefinition
