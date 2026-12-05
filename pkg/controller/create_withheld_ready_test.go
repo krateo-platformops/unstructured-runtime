@@ -103,6 +103,21 @@ func TestCreateWithheld_ReportsReadyFalse(t *testing.T) {
 	}
 }
 
+// An INVALID policy whose text contains "create" is observe-only because it is invalid, not because it
+// disallows create: the Ready message must say so. The reason stays CreateWithheldByPolicy.
+func TestCreateWithheld_InvalidPolicyMessage(t *testing.T) {
+	stored, _, err := runWithheldPass(t, "invalid-create", "obsrve,create", ExternalObservation{ResourceExists: false})
+	require.Error(t, err)
+	r := withheldReadyOf(stored)
+	require.NotNil(t, r)
+	require.Equal(t, metav1.ConditionFalse, r.Status)
+	require.Equal(t, managementpolicy.ReasonCreateWithheld, r.Reason)
+	require.Contains(t, r.Message, "invalid")
+	require.Contains(t, r.Message, "obsrve")
+	require.Contains(t, r.Message, "observe-only")
+	require.NotContains(t, r.Message, "does not allow create")
+}
+
 // CONTROLS: an allowed create still creates, and an existing resource under observe-only (or with a
 // withheld update) is not reported as create-withheld.
 func TestCreateWithheld_Controls(t *testing.T) {

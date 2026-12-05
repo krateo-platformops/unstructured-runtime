@@ -13,6 +13,13 @@ import (
 // createWithheldMessage names the policy value that withholds create and how to allow it (#110, D4).
 func createWithheldMessage(el *unstructured.Unstructured) string {
 	value := el.GetAnnotations()[meta.AnnotationKeyManagementPolicy]
+	if d := meta.ManagementDecision(el); d.Policy.Invalid != "" {
+		// An invalid value is observe-only (D2): create is withheld, but not BECAUSE the value names
+		// or omits create, so the by-policy wording would mislead. Synced carries ManagementPolicyInvalid.
+		return fmt.Sprintf("the external resource does not exist, and %s is invalid (%s), so the controller acts observe-only "+
+			"and nothing creates it. To fix it, set %s to a valid value, e.g. %q, or remove the annotation",
+			managementpolicy.AnnotationKey, d.Policy.Invalid, managementpolicy.AnnotationKey, meta.ManagementPolicyDefault)
+	}
 	return fmt.Sprintf("the external resource does not exist, and %s is %q, which does not allow create, so nothing creates it. "+
 		"To allow create, set %s to %q (or to a verb set that includes create, e.g. %q), or remove the annotation",
 		managementpolicy.AnnotationKey, value, managementpolicy.AnnotationKey,
