@@ -27,17 +27,27 @@ import (
 // SOURCE is only which exported functions exist (parsed declarations, not mentions), so that a new
 // constructor cannot be added without a row in constructorTable below.
 
-const readyReasonsPath = "../../../../docs/ready-reasons.json"
+const (
+	readyReasonsPath = "../../../../docs/ready-reasons.json"
+	readyReasonsDoc  = "../../../../docs/ready-reasons.md"
+	tableWriter      = "unstructured-runtime"
+)
 
+// reasonRow is EXACTLY the registry's row: no why, meaning or since (those live in the md table).
 type reasonRow struct {
-	Type     string `json:"type"`
 	Reason   string `json:"reason"`
+	Type     string `json:"type"`
 	Status   string `json:"status"`
 	Writer   string `json:"writer"`
 	ClearsBy string `json:"clearsBy,omitempty"`
-	Since    string `json:"since"`
-	Meaning  string `json:"meaning"`
-	Why      string `json:"why,omitempty"`
+}
+
+type tableDoc struct {
+	SchemaVersion int
+	Writer        string
+	Fields        map[string][]string
+	Rows          []reasonRow
+	TopLevelKeys  []string
 }
 
 type key struct{ typ, status, reason string }
@@ -74,31 +84,113 @@ var constructorTable = map[string]func() metav1.Condition{
 // reason: FailWithReason takes the reason from its caller, WithMessage returns its argument.
 var notEnumerable = map[string]bool{"FailWithReason": true, "WithMessage": true}
 
-func loadRows(t *testing.T) []reasonRow {
+var rowFields = []string{"reason", "type", "status", "writer", "clearsBy"}
+
+// parseTable decodes the registry shape strictly: top level is schemaVersion, writer, reasons and
+// keys starting with "_" (ignored by the assembly); every row has exactly the row fields.
+func parseTable(raw []byte) (tableDoc, []string) {
+	var d tableDoc
+	var errs []string
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return d, []string{"top level must be an object: " + err.Error()}
+	}
+	for k := range top {
+		d.TopLevelKeys = append(d.TopLevelKeys, k)
+		switch {
+		case k == "schemaVersion" || k == "writer" || k == "reasons" || strings.HasPrefix(k, "_"):
+		default:
+			errs = append(errs, "unknown top-level key "+k)
+		}
+	}
+	for _, k := range []string{"schemaVersion", "writer", "reasons", "_fields"} {
+		if _, ok := top[k]; !ok {
+			errs = append(errs, "missing top-level key "+k)
+		}
+	}
+	if v, ok := top["schemaVersion"]; ok && (json.Unmarshal(v, &d.SchemaVersion) != nil || d.SchemaVersion != 1) {
+		errs = append(errs, "schemaVersion must be the integer 1")
+	}
+	if v, ok := top["writer"]; ok {
+		if json.Unmarshal(v, &d.Writer) != nil || d.Writer != tableWriter {
+			errs = append(errs, "top-level writer must be "+tableWriter)
+		}
+	}
+	if v, ok := top["_fields"]; ok {
+		if json.Unmarshal(v, &d.Fields) != nil {
+			errs = append(errs, "_fields must be an object of string lists")
+		}
+	}
+	if v, ok := top["reasons"]; ok {
+		dec := json.NewDecoder(bytes.NewReader(v))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&d.Rows); err != nil {
+			errs = append(errs, "reasons: "+err.Error()+" (rows carry exactly "+strings.Join(rowFields, ", ")+")")
+		}
+	}
+	return d, errs
+}
+
+func loadDoc(t *testing.T) tableDoc {
 	t.Helper()
 	raw, err := os.ReadFile(readyReasonsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	var rows []reasonRow
-	if err := dec.Decode(&rows); err != nil {
-		t.Fatalf("docs/ready-reasons.json: %v", err)
+	d, errs := parseTable(raw)
+	if len(errs) > 0 {
+		t.Fatalf("docs/ready-reasons.json: %s", strings.Join(errs, "; "))
 	}
-	return rows
+	return d
 }
 
-// checkRows is the whole rule set, so the mutant tests below can feed it altered tables.
-func checkRows(rows []reasonRow) []string {
+// checkFields: _fields must classify every row field exactly once, under derived or asserted, and
+// name no field the rows do not have.
+func checkFields(f map[string][]string) []string {
 	var errs []string
+	have := map[string]bool{}
+	for _, n := range rowFields {
+		have[n] = true
+	}
+	seen := map[string]bool{}
+	for _, list := range []string{"derived", "asserted"} {
+		if len(f[list]) == 0 {
+			errs = append(errs, "_fields."+list+" is missing or empty")
+		}
+		for _, n := range f[list] {
+			if !have[n] {
+				errs = append(errs, "_fields."+list+" lists "+n+", which the rows do not have")
+			}
+			if seen[n] {
+				errs = append(errs, "_fields lists "+n+" twice")
+			}
+			seen[n] = true
+		}
+	}
+	for n := range have {
+		if !seen[n] {
+			errs = append(errs, "row field "+n+" is in neither _fields list")
+		}
+	}
+	for k := range f {
+		if k != "derived" && k != "asserted" {
+			errs = append(errs, "_fields."+k+" is not derived or asserted")
+		}
+	}
+	return errs
+}
+
+// checkRows is the whole rule set over the JSON, so the mutant tests can feed it altered tables.
+func checkRows(d tableDoc) []string {
+	errs := checkFields(d.Fields)
 	emitted := map[key]bool{}
 	for _, f := range constructorTable {
-		c := f()
-		emitted[key{c.Type, string(c.Status), c.Reason}] = true
+		if c := f(); c.Type == "Ready" {
+			emitted[key{c.Type, string(c.Status), c.Reason}] = true
+		}
 	}
 	seen := map[key]bool{}
-	for _, r := range rows {
+	for _, r := range d.Rows {
 		k := key{r.Type, r.Status, r.Reason}
 		if seen[k] {
 			errs = append(errs, "duplicate row "+k.String())
@@ -113,18 +205,14 @@ func checkRows(rows []reasonRow) []string {
 			}
 			errs = append(errs, msg)
 		}
-		if r.Writer != "unstructured-runtime" {
-			errs = append(errs, "row "+k.String()+": writer is "+r.Writer+", want unstructured-runtime")
+		if r.Writer != d.Writer {
+			errs = append(errs, "row "+k.String()+": writer is "+r.Writer+", want the top-level "+d.Writer)
 		}
-		if r.Since == "" || r.Meaning == "" {
-			errs = append(errs, "row "+k.String()+": since and meaning are required")
-		}
-		readyNotTrue := r.Type == "Ready" && r.Status != "True"
 		switch {
-		case readyNotTrue && r.ClearsBy == "":
-			errs = append(errs, "row "+k.String()+": Ready not-True needs clearsBy")
-		case !readyNotTrue && r.Type == "Ready" && r.ClearsBy != "":
-			errs = append(errs, "row "+k.String()+": Ready=True must not carry clearsBy")
+		case r.Status != "True" && r.ClearsBy == "":
+			errs = append(errs, "row "+k.String()+": status is not True, so clearsBy is required")
+		case r.Status == "True" && r.ClearsBy != "":
+			errs = append(errs, "row "+k.String()+": status is True, so clearsBy must be absent")
 		}
 		if r.ClearsBy != "" {
 			switch r.ClearsBy {
@@ -133,11 +221,8 @@ func checkRows(rows []reasonRow) []string {
 				errs = append(errs, "row "+k.String()+": clearsBy "+r.ClearsBy+" is not in the enum")
 			}
 		}
-		if readyNotTrue && strings.TrimSpace(r.Why) == "" {
-			errs = append(errs, "row "+k.String()+": Ready not-True needs a why justifying clearsBy")
-		}
-		if r.Type != "Ready" && r.Type != "Synced" {
-			errs = append(errs, "row "+k.String()+": unknown type")
+		if r.Type != "Ready" {
+			errs = append(errs, "row "+k.String()+": registry v1 holds Ready rows only; Synced rows belong in docs/ready-reasons.md")
 		}
 	}
 	for k := range emitted {
@@ -149,70 +234,112 @@ func checkRows(rows []reasonRow) []string {
 	return errs
 }
 
-func TestReadyReasonsTableMatchesConstructors(t *testing.T) {
-	if errs := checkRows(loadRows(t)); len(errs) > 0 {
-		t.Fatalf("docs/ready-reasons.json is out of step with pkg/tools/unstructured/condition:\n  %s", strings.Join(errs, "\n  "))
+// docRows parses the md tables: | type | status | reason | clearsBy | since | meaning | why |, grouped
+// by the "## Ready" or "## Synced" heading above them.
+func docRows(md string) (map[string]map[key]string, []string) {
+	out := map[string]map[key]string{"Ready": {}, "Synced": {}}
+	var errs []string
+	section := ""
+	for _, line := range strings.Split(md, "\n") {
+		switch {
+		case strings.HasPrefix(line, "## Ready"):
+			section = "Ready"
+		case strings.HasPrefix(line, "## Synced"):
+			section = "Synced"
+		case strings.HasPrefix(line, "## "):
+			section = ""
+		case strings.HasPrefix(line, "| "):
+			cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "| "), " |"), " | ")
+			if len(cells) != 7 {
+				errs = append(errs, "md table row without 7 cells: "+line)
+				continue
+			}
+			if cells[0] == "type" {
+				continue
+			}
+			if section == "" {
+				errs = append(errs, "md table row outside the Ready and Synced sections: "+line)
+				continue
+			}
+			k := key{cells[0], cells[1], cells[2]}
+			if k.typ != section {
+				errs = append(errs, "md "+section+" section holds "+k.String())
+			}
+			if _, dup := out[section][k]; dup {
+				errs = append(errs, "md table lists "+k.String()+" twice")
+			}
+			out[section][k] = strings.TrimSpace(cells[6])
+		}
 	}
+	return out, errs
 }
 
-const fieldsDocPath = "../../../../docs/ready-reasons.md"
-
-var rowFields = []string{"type", "reason", "status", "writer", "clearsBy", "since", "meaning", "why"}
-
-// provenance reads the two field lists from the header note next to the table. Missing header, a
-// field the rows do not have, or a row field left unclassified is an error.
-func provenance(note string, rows []string) []string {
-	var errs []string
-	lists := map[string][]string{}
-	for _, line := range strings.Split(note, "\n") {
-		for _, tag := range []string{"Derived and test-checked:", "Hand-asserted and checked only cross-repo"} {
-			if strings.HasPrefix(strings.TrimPrefix(line, "- "), tag) {
-				names := line
-				if i := strings.Index(names, "("); i >= 0 {
-					names = names[:i] // the parenthesis is prose
-				}
-				for i, seg := range strings.Split(names, "`") {
-					if i%2 == 1 {
-						lists[tag] = append(lists[tag], seg)
-					}
-				}
+// checkDoc: the md Ready section's (type, status, reason) set equals the JSON's; the md Synced
+// section's set equals what the Synced constructors return, so no constructor goes unaccounted; and
+// every not-True row in either section has a non-empty why.
+func checkDoc(d tableDoc, md string) []string {
+	sections, errs := docRows(md)
+	if !strings.HasPrefix(md, "---\n") {
+		errs = append(errs, "docs/ready-reasons.md needs YAML frontmatter")
+	}
+	jsonSet := map[key]bool{}
+	for _, r := range d.Rows {
+		jsonSet[key{r.Type, r.Status, r.Reason}] = true
+	}
+	for k := range jsonSet {
+		if _, ok := sections["Ready"][k]; !ok {
+			errs = append(errs, "md Ready section has no row for "+k.String())
+		}
+	}
+	for k := range sections["Ready"] {
+		if !jsonSet[k] {
+			errs = append(errs, "md Ready section lists "+k.String()+", which the JSON does not")
+		}
+	}
+	syncedEmitted := map[key]bool{}
+	for _, f := range constructorTable {
+		if c := f(); c.Type == "Synced" {
+			syncedEmitted[key{c.Type, string(c.Status), c.Reason}] = true
+		}
+	}
+	for k := range syncedEmitted {
+		if _, ok := sections["Synced"][k]; !ok {
+			errs = append(errs, "md Synced section has no row for "+k.String()+", which a constructor emits")
+		}
+	}
+	for k := range sections["Synced"] {
+		if !syncedEmitted[k] {
+			errs = append(errs, "md Synced section lists "+k.String()+", which no constructor emits")
+		}
+	}
+	for _, sec := range []string{"Ready", "Synced"} {
+		for k, why := range sections[sec] {
+			if k.status != "True" && why == "" {
+				errs = append(errs, "md table row "+k.String()+" needs a why")
 			}
-		}
-	}
-	have := map[string]bool{}
-	for _, f := range rows {
-		have[f] = true
-	}
-	classified := map[string]bool{}
-	for _, tag := range []string{"Derived and test-checked:", "Hand-asserted and checked only cross-repo"} {
-		if len(lists[tag]) == 0 {
-			errs = append(errs, "header note lacks the list starting "+tag)
-		}
-		for _, f := range lists[tag] {
-			if !have[f] {
-				errs = append(errs, "header lists field "+f+" which the rows do not have")
-			}
-			classified[f] = true
-		}
-	}
-	for f := range have {
-		if !classified[f] {
-			errs = append(errs, "row field "+f+" is in neither provenance list")
 		}
 	}
 	sort.Strings(errs)
 	return errs
 }
 
-func TestReadyReasonsFieldProvenanceHeader(t *testing.T) {
-	raw, err := os.ReadFile(fieldsDocPath)
+func TestReadyReasonsTableMatchesConstructors(t *testing.T) {
+	if errs := checkRows(loadDoc(t)); len(errs) > 0 {
+		t.Fatalf("docs/ready-reasons.json is out of step with pkg/tools/unstructured/condition:\n  %s", strings.Join(errs, "\n  "))
+	}
+}
+
+func TestReadyReasonsDocMatchesJSON(t *testing.T) {
+	md, err := os.ReadFile(readyReasonsDoc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if errs := provenance(string(raw), rowFields); len(errs) > 0 {
-		t.Fatalf("docs/ready-reasons.md: %s", strings.Join(errs, "; "))
+	if errs := checkDoc(loadDoc(t), string(md)); len(errs) > 0 {
+		t.Fatalf("docs/ready-reasons.md:\n  %s", strings.Join(errs, "\n  "))
 	}
-	// the field list the header is checked against must be the struct the JSON is decoded into
+}
+
+func TestRowFieldsMatchStruct(t *testing.T) {
 	var want []string
 	rt := reflect.TypeOf(reasonRow{})
 	for i := 0; i < rt.NumField(); i++ {
@@ -220,15 +347,6 @@ func TestReadyReasonsFieldProvenanceHeader(t *testing.T) {
 	}
 	if strings.Join(want, ",") != strings.Join(rowFields, ",") {
 		t.Fatalf("rowFields %v out of step with reasonRow %v", rowFields, want)
-	}
-	for name, mutant := range map[string]string{
-		"header missing":     "",
-		"bogus field listed": string(raw) + "\n- Derived and test-checked: `type`, `bogus`\n",
-		"field unclassified": strings.Replace(string(raw), "`clearsBy`, ", "", 1),
-	} {
-		if len(provenance(mutant, rowFields)) == 0 {
-			t.Errorf("mutant %q was not caught", name)
-		}
 	}
 }
 
@@ -273,11 +391,20 @@ func TestConstructorTableIsExhaustive(t *testing.T) {
 	}
 }
 
-// Mutants: the checks above must be able to fail. Each feeds checkRows an altered copy of the real
-// table and requires a complaint naming the right row.
+// Mutants: the checks above must be able to fail. Each feeds the rules an altered copy of the real
+// files and requires a complaint naming the right thing.
 func TestReadyReasonsChecksFireOnMutants(t *testing.T) {
-	base := loadRows(t)
-	if errs := checkRows(base); len(errs) > 0 {
+	raw, err := os.ReadFile(readyReasonsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mdRaw, err := os.ReadFile(readyReasonsDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := string(mdRaw)
+	base, perrs := parseTable(raw)
+	if errs := append(perrs, append(checkRows(base), checkDoc(base, md)...)...); len(errs) > 0 {
 		t.Fatalf("baseline must be clean: %v", errs)
 	}
 	find := func(rows []reasonRow, reason, typ string) int {
@@ -289,35 +416,129 @@ func TestReadyReasonsChecksFireOnMutants(t *testing.T) {
 		t.Fatalf("no %s/%s row in the table", typ, reason)
 		return -1
 	}
-	clone := func() []reasonRow { return append([]reasonRow(nil), base...) }
-	cases := []struct {
+	clone := func() tableDoc {
+		d := base
+		d.Rows = append([]reasonRow(nil), base.Rows...)
+		d.Fields = map[string][]string{}
+		for k, v := range base.Fields {
+			d.Fields[k] = append([]string(nil), v...)
+		}
+		return d
+	}
+	rowCases := []struct {
 		name   string
-		mutate func([]reasonRow) []reasonRow
+		mutate func(*tableDoc)
 		want   string
 	}{
-		{"row removed", func(r []reasonRow) []reasonRow {
-			i := find(r, "CreateNotDeclared", "Ready")
-			return append(r[:i], r[i+1:]...)
+		{"row removed", func(d *tableDoc) {
+			i := find(d.Rows, "CreateNotDeclared", "Ready")
+			d.Rows = append(d.Rows[:i], d.Rows[i+1:]...)
 		}, "has no row for it"},
-		{"bogus row added", func(r []reasonRow) []reasonRow {
-			return append(r, reasonRow{Type: "Ready", Status: "False", Reason: "Bogus", Writer: "unstructured-runtime", ClearsBy: "outside", Since: "v1", Meaning: "x", Why: "x"})
+		{"bogus row added", func(d *tableDoc) {
+			d.Rows = append(d.Rows, reasonRow{Type: "Ready", Status: "False", Reason: "Bogus", Writer: tableWriter, ClearsBy: "outside"})
 		}, "not emitted by any constructor"},
-		{"wrong writer", func(r []reasonRow) []reasonRow { r[find(r, "Creating", "Ready")].Writer = "RDC"; return r }, "writer is RDC"},
-		{"Ready not-True without clearsBy", func(r []reasonRow) []reasonRow { r[find(r, "Creating", "Ready")].ClearsBy = ""; return r }, "needs clearsBy"},
-		{"Ready True with clearsBy", func(r []reasonRow) []reasonRow {
-			r[find(r, "UpdateNotDeclared", "Ready")].ClearsBy = "outside"
-			return r
-		}, "must not carry clearsBy"},
-		{"clearsBy outside the enum", func(r []reasonRow) []reasonRow { r[find(r, "Creating", "Ready")].ClearsBy = "retry"; return r }, "not in the enum"},
-		{"status changed", func(r []reasonRow) []reasonRow { r[find(r, "UpdateNotDeclared", "Ready")].Status = "False"; return r }, "type and status must equal the constructor's return value"},
-		{"type changed", func(r []reasonRow) []reasonRow { r[find(r, "ReconcileError", "Synced")].Type = "Ready"; return r }, "type and status must equal the constructor's return value"},
+		{"row writer differs from top-level", func(d *tableDoc) { d.Rows[find(d.Rows, "Creating", "Ready")].Writer = "RDC" }, "writer is RDC"},
+		{"Ready False without clearsBy", func(d *tableDoc) { d.Rows[find(d.Rows, "Creating", "Ready")].ClearsBy = "" }, "clearsBy is required"},
+		{"True row with clearsBy", func(d *tableDoc) { d.Rows[find(d.Rows, "UpdateNotDeclared", "Ready")].ClearsBy = "outside" }, "clearsBy must be absent"},
+		{"clearsBy outside the enum", func(d *tableDoc) { d.Rows[find(d.Rows, "Creating", "Ready")].ClearsBy = "retry" }, "not in the enum"},
+		{"status flipped", func(d *tableDoc) { d.Rows[find(d.Rows, "UpdateNotDeclared", "Ready")].Status = "False" }, "type and status must equal the constructor's return value"},
+		{"type changed to Synced", func(d *tableDoc) { d.Rows[find(d.Rows, "Creating", "Ready")].Type = "Synced" }, "registry v1 holds Ready rows only"},
+		{"Synced row in the JSON", func(d *tableDoc) {
+			d.Rows = append(d.Rows, reasonRow{Type: "Synced", Status: "False", Reason: "ReconcileError", Writer: tableWriter, ClearsBy: "controller"})
+		}, "registry v1 holds Ready rows only"},
+		{"_fields drops a field", func(d *tableDoc) { d.Fields["asserted"] = nil }, "_fields.asserted is missing or empty"},
+		{"_fields lists a ghost", func(d *tableDoc) { d.Fields["derived"] = append(d.Fields["derived"], "ghost") }, "which the rows do not have"},
 	}
-	for _, c := range cases {
+	for _, c := range rowCases {
 		t.Run(c.name, func(t *testing.T) {
-			errs := checkRows(c.mutate(clone()))
-			if !strings.Contains(strings.Join(errs, "\n"), c.want) {
-				t.Fatalf("mutant %q was not caught (want a complaint containing %q), got %v", c.name, c.want, errs)
+			d := clone()
+			c.mutate(&d)
+			if !strings.Contains(strings.Join(checkRows(d), "\n"), c.want) {
+				t.Fatalf("mutant %q not caught (want %q), got %v", c.name, c.want, checkRows(d))
 			}
 		})
 	}
+
+	rawCases := []struct {
+		name string
+		edit func(string) string
+		want string
+	}{
+		{"extra row key", func(s string) string {
+			return strings.Replace(s, `"reason": "Creating",`, `"reason": "Creating", "why": "x",`, 1)
+		}, "unknown field"},
+		{"unknown top-level key", func(s string) string {
+			return strings.Replace(s, `"schemaVersion": 1,`, `"schemaVersion": 1, "extra": 1,`, 1)
+		}, "unknown top-level key extra"},
+		{"underscore top-level key allowed", func(s string) string {
+			return strings.Replace(s, `"schemaVersion": 1,`, `"schemaVersion": 1, "_note": 1,`, 1)
+		}, ""},
+		{"missing _fields", func(s string) string { return strings.Replace(s, `"_fields"`, `"_other"`, 1) }, "missing top-level key _fields"},
+		{"wrong top-level writer", func(s string) string {
+			return strings.Replace(s, `"writer": "unstructured-runtime",`, `"writer": "x",`, 1)
+		}, "top-level writer must be"},
+		{"schemaVersion not 1", func(s string) string { return strings.Replace(s, `"schemaVersion": 1`, `"schemaVersion": 2`, 1) }, "schemaVersion must be"},
+	}
+	for _, c := range rawCases {
+		t.Run(c.name, func(t *testing.T) {
+			edited := c.edit(string(raw))
+			if edited == string(raw) {
+				t.Fatal("the mutation did not change the file: the instrument is blind")
+			}
+			_, errs := parseTable([]byte(edited))
+			got := strings.Join(errs, "\n")
+			if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
+				t.Fatalf("mutant %q: want %q, got %q", c.name, c.want, got)
+			}
+		})
+	}
+
+	mdCases := []struct {
+		name string
+		edit func(string) string
+		want string
+	}{
+		{"md row removed", func(s string) string { return dropLine(s, "| Ready | False | CreateNotDeclared |") }, "md Ready section has no row for Ready/False/CreateNotDeclared"},
+		{"md extra Ready row", func(s string) string {
+			return strings.Replace(s, "## Synced", "| Ready | False | Bogus | outside | v1 | m | w |\n\n## Synced", 1)
+		}, "which the JSON does not"},
+		{"md Synced row removed", func(s string) string { return dropLine(s, "| Synced | False | ReconcileDeferred |") }, "md Synced section has no row for Synced/False/ReconcileDeferred"},
+		{"md Synced bogus row", func(s string) string { return s + "| Synced | False | Bogus |  | v1 | m | w |\n" }, "which no constructor emits"},
+		{"md why emptied", func(s string) string { return emptyWhy(s, "| Ready | False | CreateNotDeclared |") }, "needs a why"},
+		{"md frontmatter dropped", func(s string) string { return strings.TrimPrefix(s, "---\n") }, "frontmatter"},
+	}
+	for _, c := range mdCases {
+		t.Run(c.name, func(t *testing.T) {
+			edited := c.edit(md)
+			if edited == md {
+				t.Fatal("the mutation did not change the file: the instrument is blind")
+			}
+			if got := strings.Join(checkDoc(base, edited), "\n"); !strings.Contains(got, c.want) {
+				t.Fatalf("mutant %q: want %q, got %q", c.name, c.want, got)
+			}
+		})
+	}
+}
+
+func dropLine(s, prefix string) string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if !strings.HasPrefix(l, prefix) {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func emptyWhy(s, prefix string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(l, prefix) {
+			cells := strings.Split(l, " | ")
+			cells[len(cells)-1] = " |"
+			lines[i] = strings.Join(cells, " | ")
+			lines[i] = strings.Replace(lines[i], " |  |", " |  |", 1)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
