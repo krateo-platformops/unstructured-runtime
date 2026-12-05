@@ -1,0 +1,187 @@
+[
+  {
+    "type": "Ready",
+    "reason": "Available",
+    "status": "True",
+    "writer": "unstructured-runtime",
+    "since": "v0.0.1",
+    "meaning": "Observed available. Exported for handlers; the runtime's own passes never write it (declared, never written)."
+  },
+  {
+    "type": "Ready",
+    "reason": "ReconcilePaused",
+    "status": "True",
+    "writer": "unstructured-runtime",
+    "since": "v1.7.3",
+    "meaning": "The object carries krateo.io/paused. Ready keeps True (a paused object is still available, only not converging) and the reason says the value is the last one observed and is not being refreshed."
+  },
+  {
+    "type": "Ready",
+    "reason": "UpdateNotDeclared",
+    "status": "True",
+    "writer": "unstructured-runtime",
+    "since": "v1.38.0",
+    "meaning": "The external resource exists and works but has drifted, and the handler's API declares no update verb, so the drift is not corrected. Nothing is broken."
+  },
+  {
+    "type": "Ready",
+    "reason": "CreateNotDeclared",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "outside",
+    "since": "v1.38.0",
+    "meaning": "The external resource is absent and the handler's API declares no create verb, so nothing can create it whatever krateo.io/management-policy says.",
+    "why": "Not controller: DeclaredVerbs is asked once per pass (worker.go createNotDeclared, ~L1573) and the answer does not change between passes, so a retry returns the same verdict forever. Not spec: the verb set belongs to the handler's API definition, not to the object, and the object's annotation cannot override it (Why() names NotDeclared ahead of ByPolicy). Only the API's author declaring the verb clears it."
+  },
+  {
+    "type": "Ready",
+    "reason": "CreateOutcomeUnanswerable",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "outside",
+    "since": "v1.40.0",
+    "meaning": "A create was started (external-create-pending marker set) and the handler declared its existence check can never answer for this object. Verdict failed.",
+    "why": "worker.go ~L950-965 writes it only for IsExistenceUnanswerable, and the comment states re-running the check cannot help and that it never escalates; a human verifies absence and removes the marker or deletes the object."
+  },
+  {
+    "type": "Ready",
+    "reason": "CreateOutcomeUnknown",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "controller",
+    "since": "v1.21.0",
+    "meaning": "A create was started and the existence check failed this pass, so the runtime refuses to act rather than create twice. Checked again on every resync.",
+    "why": "worker.go ~L990-997 and ~L915-921 (transient existence failure): the next resync re-runs the existence check and a later answer clears it with no outside action. If it outlasts CreateOutcomeUnresolvedAfter it is replaced by CreateOutcomeUnresolved."
+  },
+  {
+    "type": "Ready",
+    "reason": "CreateOutcomeUnresolved",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "outside",
+    "since": "v1.37.0",
+    "meaning": "CreateOutcomeUnknown that has outlasted Options.CreateOutcomeUnresolvedAfter, measured from the pending marker's timestamp. Makes no promise of clearing by itself.",
+    "why": "createoutcome_escalation.go ~L176-188: written once the bound has passed. A check can still answer on a resync, but the state promises nothing: the message gives a human both ways out (verify absence and remove the marker, or delete the object), so the class is the one the state asks for, not the one that might happen."
+  },
+  {
+    "type": "Ready",
+    "reason": "CreateWithheldByPolicy",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "outside",
+    "since": "unreleased (after v1.44.0, #167)",
+    "meaning": "The external resource is absent and krateo.io/management-policy does not allow create, so nothing creates it until a person changes the annotation.",
+    "why": "createwithheld.go createWithheldReady, written from worker.go ~L1582 and ~L1667: the decision is a pure function of the annotation, so a retry reproduces it; the message names the annotation value that allows create."
+  },
+  {
+    "type": "Ready",
+    "reason": "Creating",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "controller",
+    "since": "v0.0.1",
+    "meaning": "A create is in progress or the last create or update attempt failed and will be retried.",
+    "why": "worker.go ~L920, ~L1740, ~L1843, ~L1901: written beside Synced=ReconcileError for a failed create or update, which the queue retries with backoff; a later success overwrites it."
+  },
+  {
+    "type": "Ready",
+    "reason": "Deleting",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "controller",
+    "since": "v0.0.1",
+    "meaning": "The object is being deleted, or the last delete attempt failed.",
+    "why": "worker.go ~L1479 and ~L2127, ~L2152: the delete is retried by the queue; the object leaves when it succeeds."
+  },
+  {
+    "type": "Ready",
+    "reason": "DeletionWaitsOnCreateOutcome",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "outside",
+    "since": "v1.37.0",
+    "meaning": "The object is being deleted while its create-pending marker is still unanswered, so the finalizer is held. The runtime never releases a finalizer because of this report. Verdict failed.",
+    "why": "createoutcome_escalation.go ~L173-188: set with no bound; the finalizer is held until the check answers or a human removes the marker, and the runtime deliberately does not release it. Treated like CreateOutcomeUnresolved."
+  },
+  {
+    "type": "Ready",
+    "reason": "Unavailable",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "controller",
+    "since": "v0.0.1",
+    "meaning": "Observed and found sick. Exported for handlers; the runtime's own passes never write it (declared, never written).",
+    "why": "Not written by the runtime. As a handler verdict it is re-assessed on every observe, so it clears when a later observation finds the resource healthy."
+  },
+  {
+    "type": "Ready",
+    "reason": "ObserveFailed",
+    "status": "Unknown",
+    "writer": "unstructured-runtime",
+    "clearsBy": "controller",
+    "since": "v1.7.6",
+    "meaning": "The observation itself did not complete, so nothing assessed this resource's health. Written beside Synced=ReconcileError.",
+    "why": "worker.go ~L1451 and ~L1481: the observe is retried by the queue; a later successful observe overwrites it."
+  },
+  {
+    "type": "Ready",
+    "reason": "ZeroEvidence",
+    "status": "Unknown",
+    "writer": "unstructured-runtime",
+    "clearsBy": "outside",
+    "since": "v1.6.0",
+    "meaning": "Readiness could not be assessed at all: every signal the controller reads was absent. Not unhealthy, and not a transient state. Exported for handlers; the runtime's own passes never write it (declared, never written).",
+    "why": "Not written by the runtime. By its own definition absence of evidence is normally a steady state, so a retry yields the same Unknown; it clears only when the kind's resources start carrying a signal (an outside change)."
+  },
+  {
+    "type": "Synced",
+    "reason": "ReconcileSuccess",
+    "status": "True",
+    "writer": "unstructured-runtime",
+    "since": "v0.0.1",
+    "meaning": "The last reconcile pass completed."
+  },
+  {
+    "type": "Synced",
+    "reason": "ReconcileError",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "controller",
+    "since": "v0.0.1",
+    "meaning": "The last reconcile pass returned an error; the message carries it."
+  },
+  {
+    "type": "Synced",
+    "reason": "ReconcilePaused",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "deliberate",
+    "since": "v0.0.1",
+    "meaning": "Reconciliation is paused by krateo.io/paused. No pass ran."
+  },
+  {
+    "type": "Synced",
+    "reason": "ReconcileDeferred",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "clearsBy": "controller",
+    "since": "v1.8.0",
+    "meaning": "The runtime chose not to call the handler this pass, because an endpoint's rate limit or the runtime's own concurrency limit holds the call back."
+  },
+  {
+    "type": "Synced",
+    "reason": "ManagementPolicyInvalid",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "since": "v1.31.0",
+    "meaning": "krateo.io/management-policy does not parse; the runtime acts on nothing (observe only). Replaces ReconcileSuccess/ReconcileError."
+  },
+  {
+    "type": "Synced",
+    "reason": "DeletionPolicyInvalid",
+    "status": "False",
+    "writer": "unstructured-runtime",
+    "since": "v1.31.0",
+    "meaning": "krateo.io/deletion-policy is neither delete nor orphan; the external resource is kept on delete."
+  }
+]
