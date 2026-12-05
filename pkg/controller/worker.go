@@ -1578,7 +1578,11 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		persistHandlerConditions()
 		passErr := errors.Wrap(errors.New(errExternalResourceNotExist), errReconcileObserve)
 		c.recordEvent(el, event.Warning(reasonAbsentUnderPolicy, actionObserveExternalResource, passErr))
-		if err := setConditions(el, condition.ReconcileError(passErr)); err != nil {
+		conds := []metav1.Condition{condition.ReconcileError(passErr)}
+		if ready, write := createWithheldReady(el, observation.Conditions); write && createWithheld {
+			conds = append(conds, ready)
+		}
+		if err := setConditions(el, conds...); err != nil {
 			log.Error(err, "Cannot set condition")
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
@@ -1659,6 +1663,10 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		switch {
 		case createNotDeclared:
 			err = setConditions(el, condition.CreateNotDeclared(createNotDeclaredMessage))
+		case createWithheld:
+			if ready, write := createWithheldReady(el, observation.Conditions); write {
+				err = setConditions(el, ready)
+			}
 		case updateNotDeclared:
 			err = setConditions(el, condition.UpdateNotDeclared(updateNotDeclaredMessage))
 		}
