@@ -193,6 +193,7 @@ func (c *Controller) escalateCreateOutcome(ctx context.Context, el *unstructured
 	if _, perr := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
 		Pluralizer:    c.pluralizer,
 		DynamicClient: c.dynamicClient,
+		WritesReady:   true,
 	}); perr != nil {
 		lg.Error(perr, "Cannot update status")
 		c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, perr))

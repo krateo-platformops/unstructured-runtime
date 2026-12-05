@@ -31,6 +31,7 @@ func (c *Controller) statusOptions(handlerGeneration int64, handlerDigest string
 			opts.ObservedGeneration = handlerGeneration
 		}
 		opts.ObservedAnnotationsDigest = handlerDigest
+		opts.WritesReady = true
 	}
 	return opts
 }

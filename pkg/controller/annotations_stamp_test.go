@@ -336,3 +336,122 @@ func TestAnnotationsStamp_PauseStampsUnderItsRule(t *testing.T) {
 		})
 	}
 }
+
+// THE STAMP ALWAYS DESCRIBES THE LATEST READY WRITE. The runtime stamps its own pause and refusals for
+// every consumer, including handlers that never adopt the hook, so a later Ready written WITHOUT a digest
+// must remove the old one in the same request (a merge-patch null); otherwise a reader would wait until
+// timeout, on a healthy object, against a stamp that describes an older Ready.
+
+// nullDigest reports whether the patch carries an explicit null for the digest (key present, value nil).
+func (p statusPatch) nullDigest() bool {
+	v, ok := p.status[conditions.StatusFieldObservedAnnotationsDigest]
+	return ok && v == nil
+}
+
+func (p statusPatch) mentionsDigest() bool {
+	_, ok := p.status[conditions.StatusFieldObservedAnnotationsDigest]
+	return ok
+}
+
+// (a) stamped pause, pause removed, handler Ready with no digest: the field is absent afterwards.
+func TestAnnotationsStamp_UnstampedReadyRemovesTheStaleStamp(t *testing.T) {
+	anns := paused()
+	anns[nameKey] = "external-1"
+	f := newGenFixture(t, "stale-stamp", 2, 2, []metav1.Condition{readyAt(metav1.ConditionTrue, "Available", 2)}, anns, &verdictClient{obs: ExternalObservation{
+		ResourceExists: true, ResourceUpToDate: true,
+		Conditions: []metav1.Condition{readyAt(metav1.ConditionTrue, "Available", 0)}, // a handler that never adopted the hook
+	}})
+	require.NoError(t, f.observe())
+	require.NotEmpty(t, tools.StatusObservedAnnotationsDigest(f.get()), "premise: the pause stamped")
+
+	u := f.get()
+	a := u.GetAnnotations()
+	delete(a, meta.AnnotationKeyReconciliationPaused)
+	u.SetAnnotations(a)
+	_, err := f.opts.Client.Resource(f.opts.GVR).Namespace(f.opts.Namespace).Update(context.TODO(), u, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	before := len(f.rec.all())
+
+	require.NoError(t, f.observe())
+	require.Equal(t, "Available", conditionOf(t, f.get(), condition.TypeReady).Reason, "premise: the handler's Ready was written")
+	_, present, _ := unstructured.NestedString(f.get().Object, "status", conditions.StatusFieldObservedAnnotationsDigest)
+	require.False(t, present, "the stale stamp is gone")
+	last := f.rec.all()[before:]
+	require.NotEmpty(t, last)
+	require.True(t, last[len(last)-1].nullDigest(), "removed by an explicit null in the same patch as the Ready")
+}
+
+// (b) a Synced-only write after a stamped Ready leaves the stamp unchanged.
+func TestAnnotationsStamp_SyncedOnlyWriteLeavesTheStamp(t *testing.T) {
+	f := newGenFixture(t, "synced-keeps", 1, 0, nil, judgedAnns(), &digestingClient{})
+	require.NoError(t, f.observe())
+	stamped := tools.StatusObservedAnnotationsDigest(f.get())
+	require.NotEmpty(t, stamped, "premise")
+	before := len(f.rec.all())
+
+	f.ctrl.externalClient = &verdictClient{obs: ExternalObservation{ResourceExists: true, ResourceUpToDate: true}} // Synced only
+	require.NoError(t, f.observe())
+	require.NoError(t, f.ctrl.handleUpdate(context.TODO(), f.ref))
+	writes := f.rec.all()[before:]
+	require.NotEmpty(t, writes, "control: Synced-only passes did write status")
+	for _, w := range writes {
+		require.False(t, w.mentionsDigest(), "a write with no Ready decision does not touch the digest, not even with a null")
+	}
+	require.Equal(t, stamped, tools.StatusObservedAnnotationsDigest(f.get()))
+}
+
+// (c) the patch carries an explicit null only for a Ready written without a digest.
+func TestAnnotationsStamp_PatchBodyNullOnlyForUnstampedReady(t *testing.T) {
+	ready := []metav1.Condition{{Type: condition.TypeSynced, Status: metav1.ConditionTrue, Reason: "ReconcileSuccess", LastTransitionTime: metav1.Now()}, readyAt(metav1.ConditionTrue, "Available", 0)}
+	syncedOnly := ready[:1]
+	for _, tc := range []struct {
+		name      string
+		conds     []metav1.Condition
+		opts      tools.UpdateOptions
+		wantNull  bool
+		wantValue string
+	}{
+		{"Ready written, no digest: null", ready, tools.UpdateOptions{WritesReady: true}, true, ""},
+		{"Ready written with a digest: the digest", ready, tools.UpdateOptions{WritesReady: true, ObservedAnnotationsDigest: "sha256:d"}, false, "sha256:d"},
+		{"Ready stored but not written by this pass: untouched", ready, tools.UpdateOptions{}, false, ""},
+		{"no Ready in the conditions, digest offered: untouched", syncedOnly, tools.UpdateOptions{ObservedAnnotationsDigest: "sha256:d"}, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGenFixture(t, "body-"+shortName(tc.name), 1, 0, tc.conds, judgedAnns(), &fakeExternalClient{})
+			tc.opts.Pluralizer, tc.opts.DynamicClient = f.ctrl.pluralizer, f.ctrl.dynamicClient
+			_, err := tools.PatchStatusConditions(context.TODO(), f.get(), tc.opts)
+			require.NoError(t, err)
+			ps := f.rec.all()
+			require.Len(t, ps, 1, "control: one patch was sent")
+			require.Equal(t, tc.wantNull, ps[0].nullDigest())
+			v, isStr := ps[0].digest()
+			require.Equal(t, tc.wantValue != "", isStr)
+			require.Equal(t, tc.wantValue, v)
+			if !tc.wantNull && tc.wantValue == "" {
+				require.False(t, ps[0].mentionsDigest())
+			}
+		})
+	}
+}
+
+// (d) a stamped object, then an error / Synced-only pass whose patch body STILL CONTAINS the stored Ready
+// (PatchStatusConditions sends the full conditions array): the stamp is unchanged. Keying the removal on
+// "the body contains a Ready" would null a valid stamp on every such pass.
+func TestAnnotationsStamp_ErrorPassKeepsTheStampWhileTheBodyCarriesReady(t *testing.T) {
+	f := newGenFixture(t, "error-keeps", 1, 0, nil, judgedAnns(), &digestingClient{})
+	require.NoError(t, f.observe())
+	stamped := tools.StatusObservedAnnotationsDigest(f.get())
+	require.NotEmpty(t, stamped, "premise")
+	before := len(f.rec.all())
+
+	f.ctrl.externalClient = &fakeExternalClient{UpdateErr: context.DeadlineExceeded}
+	require.Error(t, f.ctrl.handleUpdate(context.TODO(), f.ref))
+	require.Equal(t, "ReconcileError", conditionOf(t, f.get(), condition.TypeSynced).Reason, "premise: an error pass ran")
+	writes := f.rec.all()[before:]
+	require.NotEmpty(t, writes)
+	for _, w := range writes {
+		require.True(t, w.hasReady(), "premise: the body re-sends the stored Ready")
+		require.False(t, w.mentionsDigest())
+	}
+	require.Equal(t, stamped, tools.StatusObservedAnnotationsDigest(f.get()))
+}

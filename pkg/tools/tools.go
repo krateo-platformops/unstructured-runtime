@@ -42,6 +42,14 @@ type UpdateOptions struct {
 	// have a fresh write target. A digest taken from the write target would stamp a concurrent human
 	// edit as judged. It is ignored by every other function in this package.
 	ObservedAnnotationsDigest string
+
+	// WritesReady says this write carries a Ready that THIS pass decided (written or deliberately kept
+	// by the pass), as opposed to a Synced-only write that merely re-sends the stored conditions.
+	// status.observedAnnotationsDigest always describes the LATEST Ready write, so a write with
+	// WritesReady and no ObservedAnnotationsDigest REMOVES the field in the same request (a JSON merge
+	// patch `null`), instead of leaving a stamp that no longer describes the Ready. Without WritesReady
+	// the field is left untouched. Callers that stamp need not set it.
+	WritesReady bool
 }
 
 // StatusObservedGeneration returns status.observedGeneration of el, or 0 when it is absent or not a
@@ -224,8 +232,22 @@ func PatchStatusConditions(ctx context.Context, el *unstructured.Unstructured, o
 	}
 	// THE ANNOTATIONS STAMP RIDES THE CONDITIONS TOO, and only beside a Ready (the contract's rule 2b):
 	// the guard is here, not only in the callers, so a Synced-only write cannot stamp even by mistake.
-	if opts.ObservedAnnotationsDigest != "" && rawConditionsCarryReady(conditions) {
-		status[plumbingconditions.StatusFieldObservedAnnotationsDigest] = opts.ObservedAnnotationsDigest
+	// A Ready written WITHOUT a digest clears the stored one in the same request: the stamp always
+	// describes the latest Ready write, and an old stamp beside a newer unstamped Ready would make a
+	// reader wait until timeout on a healthy object. The patch type is a JSON merge patch (RFC 7386),
+	// where an explicit null deletes the key. A write that is not a Ready write leaves it untouched.
+	//
+	// THE SIGNAL IS EXPLICIT (WritesReady, set by the call site that set the Ready), never inferred from
+	// the body: this function sends the FULL stored conditions array, so the stored Ready rides along on
+	// every Synced-only or error write, and "the body contains a Ready" would null a valid stamp on each
+	// of them. The digest itself is still only written beside a Ready in the body.
+	switch {
+	case opts.ObservedAnnotationsDigest != "":
+		if rawConditionsCarryReady(conditions) {
+			status[plumbingconditions.StatusFieldObservedAnnotationsDigest] = opts.ObservedAnnotationsDigest
+		}
+	case opts.WritesReady:
+		status[plumbingconditions.StatusFieldObservedAnnotationsDigest] = nil
 	}
 	body, err := json.Marshal(map[string]any{"status": status})
 	if err != nil {

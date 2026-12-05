@@ -687,6 +687,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			DynamicClient:             c.dynamicClient,
 			ObservedGeneration:        pausedStamp,
 			ObservedAnnotationsDigest: judgedDigest(el),
+			WritesReady:               true,
 		}
 		el, err := tools.PatchStatusConditions(ctx, el, pauseOpts)
 		if err != nil {
@@ -944,6 +945,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 				if _, perr := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
 					Pluralizer:    c.pluralizer,
 					DynamicClient: c.dynamicClient,
+					WritesReady:   true,
 				}); perr != nil {
 					lg.Error(perr, "Cannot update status")
 					c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, perr))
@@ -989,6 +991,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 				if _, perr := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
 					Pluralizer:    c.pluralizer,
 					DynamicClient: c.dynamicClient,
+					WritesReady:   true,
 				}); perr != nil {
 					lg.Error(perr, "Cannot update status")
 					c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, perr))
@@ -1022,6 +1025,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
 				Pluralizer:    c.pluralizer,
 				DynamicClient: c.dynamicClient,
+				WritesReady:   true,
 			})
 			if err != nil {
 				lg.Error(err, "Cannot update status")
@@ -1476,6 +1480,7 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		// whether the last reconcile errored, and that guard must not depend on which Ready we
 		// chose.
 		readyCond := condition.ObserveFailed(wrapped.Error())
+		readyWritten := false
 		switch {
 		case IsReadyAssessed(actionErr):
 			// The handler owns Ready for this call. Write only Synced.
@@ -1506,6 +1511,7 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 				readyCond = condition.Deleting()
 			}
 			err = setConditions(e, readyCond, condition.ReconcileError(wrapped))
+			readyWritten = true
 		}
 		if err != nil {
 			log.Error(err, "Cannot set condition")
@@ -1516,6 +1522,7 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		e, err = tools.PatchStatusConditions(ctx, e, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
+			WritesReady:   readyWritten,
 		})
 		if err != nil {
 			log.Error(err, "Cannot update status")
@@ -1616,6 +1623,7 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		if ready, write := createWithheldReady(el, observation.Conditions); write && createWithheld {
 			conds = append(conds, ready)
 			absentOpts.ObservedAnnotationsDigest = judged
+			absentOpts.WritesReady = true
 		}
 		if err := setConditions(el, conds...); err != nil {
 			log.Error(err, "Cannot set condition")
@@ -1711,16 +1719,19 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 			err = setConditions(el, stampedReady(condition.CreateNotDeclared(createNotDeclaredMessage), gen))
 			statusOpts.ObservedGeneration = gen
 			statusOpts.ObservedAnnotationsDigest = judged
+			statusOpts.WritesReady = true
 		case createWithheld:
 			if ready, write := createWithheldReady(el, observation.Conditions); write {
 				err = setConditions(el, ready)
 				statusOpts.ObservedAnnotationsDigest = judged
+				statusOpts.WritesReady = true
 			}
 		case updateNotDeclared:
 			gen := el.GetGeneration()
 			err = setConditions(el, stampedReady(condition.UpdateNotDeclared(updateNotDeclaredMessage), gen))
 			statusOpts.ObservedGeneration = gen
 			statusOpts.ObservedAnnotationsDigest = judged
+			statusOpts.WritesReady = true
 		}
 		if err != nil {
 			log.Error(err, "Cannot set condition")
@@ -1796,6 +1807,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
+			WritesReady:   true,
 		})
 		if err != nil {
 			log.Error(err, "Cannot update status")
@@ -1913,7 +1925,9 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		// create's Creating is not stamped): statusOptions checks created.Conditions.
 		// No annotations stamp on a failed create: an error pass never stamps (rule 2b), whatever Ready
 		// the handler returned with it.
-		el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, "", created.Conditions))
+		failedOpts := c.statusOptions(created.ObservedGeneration, "", created.Conditions)
+		failedOpts.WritesReady = true // the runtime's Creating (or the handler's Ready) is written on this path
+		el, err = tools.PatchStatusConditions(ctx, el, failedOpts)
 		if err != nil {
 			log.Error(err, "Cannot update managed resource")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
@@ -1958,6 +1972,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
+			WritesReady:   true,
 		})
 		if err != nil {
 			log.Error(err, "Cannot update status")
@@ -2178,6 +2193,7 @@ func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef) 
 		el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
+			WritesReady:   true,
 		})
 		if err != nil {
 			log.Error(err, "Cannot update status")
@@ -2202,6 +2218,7 @@ func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef) 
 	el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
 		Pluralizer:    c.pluralizer,
 		DynamicClient: c.dynamicClient,
+		WritesReady:   true,
 	})
 	if err != nil {
 		log.Error(err, "Cannot update managed resource")

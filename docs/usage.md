@@ -273,6 +273,14 @@ entries (the caller's explicit choice).
 `tools.UpdateOptions.ObservedAnnotationsDigest` carries it into `PatchStatusConditions`, which writes it
 only when the conditions it sends include a Ready.
 
+**The stamp describes the latest Ready write (rule 2d).** A pass that sets a Ready WITHOUT a digest (a
+handler that has not adopted the hook, the runtime's Creating, ObserveFailed, Deleting, ...) removes
+`status.observedAnnotationsDigest` in the same request (a JSON merge-patch `null`), so a stamp from an
+earlier pause or refusal never outlives the Ready it described. A pass that does not set a Ready
+(Synced-only, ReconcileError) leaves it untouched, even though `PatchStatusConditions` re-sends the full
+stored conditions array, Ready included: the signal is explicit (`UpdateOptions.WritesReady`, set by the
+call site that set the Ready), never inferred from the body.
+
 **Handlers (the hook).** Set `ExternalObservation.ObservedAnnotationsDigest` (or
 `CreateResult.ObservedAnnotationsDigest`) to `conditions.JudgedAnnotationsDigest(judged.GetAnnotations())`,
 where `judged` is the object your Observe was handed (plus any listed key you wrote yourself during the
