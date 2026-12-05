@@ -18,6 +18,38 @@ import (
 type UpdateOptions struct {
 	Pluralizer    pluralizer.PluralizerInterface
 	DynamicClient dynamic.Interface
+
+	// ObservedGeneration, when greater than zero, makes PatchStatusConditions write
+	// status.observedGeneration IN THE SAME PATCH as status.conditions (core-provider#831). Zero is
+	// "no stamp" and is today's behaviour; generations start at 1, so zero cannot be a real value.
+	// It never LOWERS the value the object already carries (read from el). It is ignored by every
+	// other function in this package, and a patch that writes no conditions writes no stamp either
+	// (see the guard in PatchStatusConditions): a stamp must never land without the verdict it
+	// belongs to.
+	ObservedGeneration int64
+}
+
+// StatusObservedGeneration returns status.observedGeneration of el, or 0 when it is absent or not a
+// number.
+func StatusObservedGeneration(el *unstructured.Unstructured) int64 {
+	if el == nil {
+		return 0
+	}
+	v, found, _ := unstructured.NestedFieldNoCopy(el.Object, "status", "observedGeneration")
+	if !found {
+		return 0
+	}
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int32:
+		return int64(n)
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	}
+	return 0
 }
 
 const (
@@ -167,11 +199,15 @@ func PatchStatusConditions(ctx context.Context, el *unstructured.Unstructured, o
 		return el, nil
 	}
 
-	body, err := json.Marshal(map[string]any{
-		"status": map[string]any{
-			"conditions": conditions,
-		},
-	})
+	status := map[string]any{"conditions": conditions}
+	// THE STAMP RIDES THE CONDITIONS (core-provider#831). It is added to the same body, so there is
+	// one write and no instant at which observedGeneration is ahead of the verdict it describes; a
+	// reader that trusts Ready once observedGeneration == generation would read a false green
+	// otherwise. It is only ever RAISED: a smaller or equal value is left out of the body.
+	if opts.ObservedGeneration > StatusObservedGeneration(el) {
+		status["observedGeneration"] = opts.ObservedGeneration
+	}
+	body, err := json.Marshal(map[string]any{"status": status})
 	if err != nil {
 		return el, fmt.Errorf("marshalling the status.conditions patch: %w", err)
 	}

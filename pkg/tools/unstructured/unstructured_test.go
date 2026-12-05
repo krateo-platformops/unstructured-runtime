@@ -13,6 +13,40 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
+// core-provider#831: a condition's own observedGeneration survives GetConditions/SetConditions.
+// GetConditions used to drop it, and SetConditions writes the whole list back through GetConditions,
+// so setting ANY condition erased the stored observedGeneration of every other one.
+func TestConditionObservedGenerationRoundTrips(t *testing.T) {
+	un := createFakeObject()
+	require.NoError(t, SetConditions(un, metav1.Condition{
+		Type: condition.TypeReady, Status: metav1.ConditionTrue, Reason: "Available",
+		ObservedGeneration: 7, LastTransitionTime: metav1.Now(),
+	}))
+
+	got := GetConditions(un)
+	require.Len(t, got, 1)
+	require.EqualValues(t, 7, got[0].ObservedGeneration, "read")
+
+	// Writing a different condition rewrites the list; Ready's own generation must survive it.
+	require.NoError(t, SetConditions(un, condition.ReconcileSuccess()))
+	seen := false
+	for _, c := range GetConditions(un) {
+		if c.Type == condition.TypeReady {
+			seen = true
+			require.EqualValues(t, 7, c.ObservedGeneration, "write: the other condition's generation is not erased")
+		}
+	}
+	require.True(t, seen, "control: Ready is still there")
+
+	// And as stored by the apiserver: an int64 (from a JSON decode into unstructured) and a float64.
+	for _, v := range []interface{}{int64(9), float64(9)} {
+		un.Object["status"] = map[string]interface{}{"conditions": []interface{}{map[string]interface{}{
+			"type": "Ready", "status": "True", "observedGeneration": v,
+		}}}
+		require.EqualValues(t, 9, GetConditions(un)[0].ObservedGeneration)
+	}
+}
+
 func TestGetConditions(t *testing.T) {
 	un := createFakeObject()
 

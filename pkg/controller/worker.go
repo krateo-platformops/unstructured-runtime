@@ -645,7 +645,8 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		// object is re-reconciled on every resync and update event, so an unguarded event would be
 		// one per paused object per pass. The guard reads `el` as fetched for this pass, BEFORE the
 		// status write below.
-		if !pausedAlreadyRecorded(el) {
+		pausedReadyCond, pausedStamp := pausedReady(el)
+		if !pausedAlreadyRecorded(el, pausedReadyCond) {
 			c.recordEvent(el, event.Normal(reasonReconciliationPaused, actionProcessEvent, "Reconciliation is paused via the pause annotation"))
 		}
 		// BOTH conditions (core-provider#241). ReconcilePaused sets only Synced, so Ready kept
@@ -662,16 +663,27 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		// merely not converging. Flipping it to False would make a deliberate pause look like an
 		// outage and could stall every dependent — that is the verdict change #241 leaves open, and
 		// it is not this.
-		err = setConditions(el, condition.ReconcilePaused(), condition.ReadyPaused())
+		//
+		// EXCEPT while a spec change is pending behind the pause (core-provider#831): then Ready is
+		// Unknown/ReconcilePaused and status.observedGeneration is stamped IN THIS SAME PATCH, so a
+		// reader that trusts Ready once observedGeneration == generation reads "not yet judged" and
+		// not a True about the old spec. See pausedReady.
+		readyCond := pausedReadyCond
+		if pausedStamp > 0 {
+			readyCond = stampedReady(readyCond, pausedStamp)
+		}
+		err = setConditions(el, condition.ReconcilePaused(), readyCond)
 		if err != nil {
 			log.Error(err, "Cannot set condition")
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
-		el, err := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
-		})
+		pauseOpts := tools.UpdateOptions{
+			Pluralizer:         c.pluralizer,
+			DynamicClient:      c.dynamicClient,
+			ObservedGeneration: pausedStamp,
+		}
+		el, err := tools.PatchStatusConditions(ctx, el, pauseOpts)
 		if err != nil {
 			log.Error(err, "Cannot update status")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateExternalResource, err))
@@ -1322,9 +1334,9 @@ func deferralAlreadyRecorded(el *unstructured.Unstructured, cond metav1.Conditio
 // writes (Synced=ReconcilePaused and Ready=ReconcilePaused), by the same rule as
 // deferralAlreadyRecorded: same type, status, reason and message. Either one missing or different
 // (a first pause, or a pause after an unpause let the handler rewrite them) is a transition.
-func pausedAlreadyRecorded(el *unstructured.Unstructured) bool {
+func pausedAlreadyRecorded(el *unstructured.Unstructured, ready metav1.Condition) bool {
 	return deferralAlreadyRecorded(el, condition.ReconcilePaused()) &&
-		deferralAlreadyRecorded(el, condition.ReadyPaused())
+		deferralAlreadyRecorded(el, ready)
 }
 
 // handleObserve runs one Observe pass. postWrite is true for the confirmation Observe queued after a successful Create or Update (#155),
@@ -1537,10 +1549,9 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		if len(observation.Conditions) == 0 {
 			return
 		}
-		updated, perr := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
-		})
+		// The handler's observedGeneration rides this patch, with the conditions it describes
+		// (core-provider#831); statusOptions drops it when they carry no Ready.
+		updated, perr := tools.PatchStatusConditions(ctx, el, c.statusOptions(observation.ObservedGeneration, observation.Conditions))
 		if perr != nil {
 			// Logged, not returned: failing the observe here would turn an unrecordable condition
 			// into a wedged resource, which is the shape the comment above this block warns about.
@@ -1660,25 +1671,32 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 				return err
 			}
 		}
+		// THE STAMP (core-provider#831). A handler's own ObservedGeneration rides this patch with its
+		// conditions. The runtime's own verdicts, CreateNotDeclared and UpdateNotDeclared, stamp the
+		// generation they judged (metadata.generation) on Ready and on status in this same write.
+		// Nothing else here is stamped: CreateWithheldByPolicy is a verdict about the annotation, not
+		// a judgment of the spec.
+		statusOpts := c.statusOptions(observation.ObservedGeneration, observation.Conditions)
 		switch {
 		case createNotDeclared:
-			err = setConditions(el, condition.CreateNotDeclared(createNotDeclaredMessage))
+			gen := el.GetGeneration()
+			err = setConditions(el, stampedReady(condition.CreateNotDeclared(createNotDeclaredMessage), gen))
+			statusOpts.ObservedGeneration = gen
 		case createWithheld:
 			if ready, write := createWithheldReady(el, observation.Conditions); write {
 				err = setConditions(el, ready)
 			}
 		case updateNotDeclared:
-			err = setConditions(el, condition.UpdateNotDeclared(updateNotDeclaredMessage))
+			gen := el.GetGeneration()
+			err = setConditions(el, stampedReady(condition.UpdateNotDeclared(updateNotDeclaredMessage), gen))
+			statusOpts.ObservedGeneration = gen
 		}
 		if err != nil {
 			log.Error(err, "Cannot set condition")
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
-		el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
-		})
+		el, err = tools.PatchStatusConditions(ctx, el, statusOpts)
 		if err != nil {
 			log.Error(err, "Cannot update status")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
@@ -1860,10 +1878,9 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
-		el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
-		})
+		// The handler's observedGeneration rides this patch only with a Ready of its own (the failed
+		// create's Creating is not stamped): statusOptions checks created.Conditions.
+		el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, created.Conditions))
 		if err != nil {
 			log.Error(err, "Cannot update managed resource")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
@@ -1929,10 +1946,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
-		Pluralizer:    c.pluralizer,
-		DynamicClient: c.dynamicClient,
-	})
+	el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, created.Conditions))
 	if err != nil {
 		log.Error(err, "Cannot update status")
 		c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
@@ -1982,10 +1996,7 @@ func (c *Controller) createNotRequested(ctx context.Context, ref objectref.Objec
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	if el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
-		Pluralizer:    c.pluralizer,
-		DynamicClient: c.dynamicClient,
-	}); err != nil {
+	if el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, created.Conditions)); err != nil {
 		log.Error(err, "Cannot update status")
 		c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
 		return err

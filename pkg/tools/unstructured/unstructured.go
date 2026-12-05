@@ -121,12 +121,33 @@ func GetConditions(un *unstructured.Unstructured) []metav1.Condition {
 		x = append(x, metav1.Condition{
 			Type:               typ,
 			Status:             metav1.ConditionStatus(status),
+			ObservedGeneration: conditionObservedGeneration(m["observedGeneration"]),
 			LastTransitionTime: metav1.Time{Time: tm},
 			Reason:             reason,
 			Message:            message,
 		})
 	}
 	return x
+}
+
+// conditionObservedGeneration reads a condition's own observedGeneration (core-provider#831).
+//
+// GetConditions used to drop it, and SetConditions writes the whole list back through GetConditions,
+// so a stored per-condition observedGeneration was ERASED by the next write of any condition: a handler
+// could set metav1.Condition.ObservedGeneration and never see it persist. An absent, null or
+// non-numeric value reads as 0, which is "not recorded" (the field is omitempty on write).
+func conditionObservedGeneration(v interface{}) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int32:
+		return int64(n)
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	}
+	return 0
 }
 
 func GetCondition(un *unstructured.Unstructured, condType string, reason string) *metav1.Condition {

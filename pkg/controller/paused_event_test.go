@@ -119,11 +119,12 @@ func TestPausedEvent_NotPausedRecordsNone(t *testing.T) {
 // (core-provider#241), and a half-written state is still a transition.
 func TestPausedAlreadyRecorded_NeedsBothConditions(t *testing.T) {
 	u := createTestUnstructured("x", "ns")
-	require.False(t, pausedAlreadyRecorded(u))
+	require.False(t, pausedAlreadyRecorded(u, condition.ReadyPaused()))
 	require.NoError(t, setConditions(u, condition.ReconcilePaused()))
-	require.False(t, pausedAlreadyRecorded(u), "Synced alone")
+	require.False(t, pausedAlreadyRecorded(u, condition.ReadyPaused()), "Synced alone")
 	require.NoError(t, setConditions(u, condition.ReadyPaused()))
-	require.True(t, pausedAlreadyRecorded(u))
+	require.True(t, pausedAlreadyRecorded(u, condition.ReadyPaused()))
+	require.False(t, pausedAlreadyRecorded(u, condition.ReadyPausedPending(1)), "the pending Ready is a different statement")
 }
 
 func unstructuredConds(u *unstructured.Unstructured) []string {
