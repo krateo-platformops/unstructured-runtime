@@ -295,10 +295,15 @@ older.
 
 **Listed keys the runtime writes (rule 2c).** `external-create-pending`, `-succeeded` and `-failed` are
 listed. They are written before the stamping status write and take a new value once per create attempt,
-never per pass. Because they are watched, the runtime's own write of one queues one extra Observe, which
-sees `stamp == live` and changes nothing. A handler's stamp on a create result cannot include the
-markers the runtime writes after the handler returns, so it reads `stamp != live` until the confirmation
-Observe re-stamps.
+never per pass. They are watched for a person's edit, but the runtime's OWN write of one queues no
+annotation event: annotation events are queued unrate-limited, so each attempt's marker write would become
+an immediate Observe that finds a not-yet-visible resource and queues a second Create ahead of the
+confirmation Observe and the error backoff (measured: 2 create calls in 10s instead of 1 on a handler that
+never converges). The runtime records each marker value before it writes it (`noteOwnMarker`), and the
+UpdateFunc skips a trigger whose new value is exactly that record; a removal, a changed value and a value
+the runtime did not write still trigger. A handler's stamp on a create result cannot include the markers
+the runtime writes after the handler returns, so it reads `stamp != live` until the next Observe (the
+post-write confirmation, a retry or the resync) re-stamps: fail-safe, the reader waits.
 
 ## Condition reasons: the writer table
 

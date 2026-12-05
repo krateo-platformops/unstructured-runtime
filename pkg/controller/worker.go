@@ -847,6 +847,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		} else if exists {
 			lg.Info("Create was refused, but the external resource now exists; adopting it instead of creating again")
 			meta.SetExternalCreateSucceeded(el, time.Now())
+			c.noteOwnMarker(el, meta.AnnotationKeyExternalCreateSucceeded)
 			if _, uerr := tools.Update(ctx, el, tools.UpdateOptions{
 				Pluralizer:    c.pluralizer,
 				DynamicClient: c.dynamicClient,
@@ -1053,7 +1054,10 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		var mutate func(*unstructured.Unstructured)
 
 		if resourceExists {
-			mutate = func(o *unstructured.Unstructured) { meta.SetExternalCreateSucceeded(o, time.Now()) }
+			mutate = func(o *unstructured.Unstructured) {
+				meta.SetExternalCreateSucceeded(o, time.Now())
+				c.noteOwnMarker(o, meta.AnnotationKeyExternalCreateSucceeded)
+			}
 		} else if meta.ExternalCreatePendingDuring(el, c.createRecoveryGrace) {
 			// Confirm-the-negative before recreating: an external Create that DID land may not yet be
 			// visible in an eventually-consistent external API. While the create attempt is still
@@ -1782,6 +1786,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 	// don't use the CriticalAnnotationUpdater because we _want_ the
 	// update to fail if we get a 409 due to a stale version.
 	meta.SetExternalCreatePending(el, time.Now())
+	c.noteOwnMarker(el, meta.AnnotationKeyExternalCreatePending)
 	if el, uerr := tools.Update(ctx, el, tools.UpdateOptions{
 		Pluralizer:    c.pluralizer,
 		DynamicClient: c.dynamicClient,
@@ -1883,6 +1888,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		// (processItem's incomplete-create recovery) before it ever creates again.
 		if createCommittedNot(actionErr) || !created.Requested {
 			meta.SetExternalCreateFailed(el, time.Now())
+			c.noteOwnMarker(el, meta.AnnotationKeyExternalCreateFailed)
 			el, err = tools.Update(ctx, el, tools.UpdateOptions{
 				Pluralizer:    c.pluralizer,
 				DynamicClient: c.dynamicClient,
@@ -1948,6 +1954,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 	}
 
 	meta.SetExternalCreateSucceeded(el, time.Now())
+	c.noteOwnMarker(el, meta.AnnotationKeyExternalCreateSucceeded)
 	if el, uerr := tools.Update(ctx, el, tools.UpdateOptions{
 		Pluralizer:    c.pluralizer,
 		DynamicClient: c.dynamicClient,

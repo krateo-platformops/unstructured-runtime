@@ -448,12 +448,15 @@ func (o Options) validate() error {
 }
 
 type Controller struct {
-	metricsServer     metricsserver.Server
-	pluralizer        pluralizer.PluralizerInterface
-	dynamicClient     dynamic.Interface
-	gvr               schema.GroupVersionResource
-	queue             priorityqueue.PriorityQueue[any]
-	items             *sync.Map
+	metricsServer metricsserver.Server
+	pluralizer    pluralizer.PluralizerInterface
+	dynamicClient dynamic.Interface
+	gvr           schema.GroupVersionResource
+	queue         priorityqueue.PriorityQueue[any]
+	items         *sync.Map
+	// ownMarkers holds the external-create-* marker values this runtime is about to write, keyed by
+	// namespace/name/key. See noteOwnMarkers and the UpdateFunc.
+	ownMarkers        *sync.Map
 	informer          cache.Controller
 	recorder          event.Recorder
 	throttledRecorder event.Recorder
@@ -554,6 +557,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		finalQueue = NewInstrumentedQueue(queue, opts.Metrics)
 	}
 	items := &sync.Map{}
+	ownMarkers := &sync.Map{}
 
 	lw, err := listwatcher.Create(listwatcher.CreateOption{
 		Client:        opts.Client,
@@ -677,6 +681,22 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 					for _, event := range opts.WatchAnnotations {
 						oldValue, oldExists := oldUns.GetAnnotations()[event.Annotation]
 						newValue, newExists := newUns.GetAnnotations()[event.Annotation]
+
+						// THE RUNTIME'S OWN MARKER WRITES QUEUE NOTHING. external-create-pending/-succeeded/
+						// -failed are judged annotations, so a person's edit of them is watched, but the
+						// runtime also writes them on every create attempt, and an annotation event is
+						// queued unrate-limited: each attempt's marker write would become an immediate
+						// Observe, which sees the resource not yet visible and queues a second Create,
+						// ahead of the confirmation Observe and the error backoff. The runtime records
+						// every marker value before it writes it (noteOwnMarkers); an update whose new
+						// value is exactly that recorded value is its own write and is skipped. A removal
+						// (a person clearing the marker, or the runtime's own clear), a changed value and
+						// a value the runtime did not write all still trigger, as before.
+						if newExists && isOwnMarkerKey(event.Annotation) {
+							if v, ok := ownMarkers.Load(markerKey(newUns, event.Annotation)); ok && v == newValue {
+								continue
+							}
+						}
 
 						deletedCondition := !newExists && oldExists
 						createdCondition := newExists && !oldExists
@@ -898,6 +918,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		dynamicClient:           opts.Client,
 		gvr:                     opts.GVR,
 		items:                   items,
+		ownMarkers:              ownMarkers,
 		recorder:                opts.Recorder,
 		throttledRecorder:       opts.ThrottledRecorder,
 		logger:                  opts.Logger,
