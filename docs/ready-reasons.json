@@ -37,7 +37,7 @@
       "type": "Ready",
       "status": "False",
       "writer": "unstructured-runtime",
-      "clearsBy": "outside"
+      "clearsBy": "metadata"
     },
     {
       "reason": "CreateOutcomeUnknown",
@@ -51,7 +51,7 @@
       "type": "Ready",
       "status": "False",
       "writer": "unstructured-runtime",
-      "clearsBy": "outside"
+      "clearsBy": "metadata"
     },
     {
       "reason": "CreateWithheldByPolicy",
@@ -79,7 +79,7 @@
       "type": "Ready",
       "status": "False",
       "writer": "unstructured-runtime",
-      "clearsBy": "outside"
+      "clearsBy": "metadata"
     },
     {
       "reason": "ObserveFailed",
