@@ -700,6 +700,12 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		return nil
 	}
 
+	// A PASS THAT IS NOT SHORT-CIRCUITED BY THE PAUSE retracts a Ready the runtime wrote itself and
+	// nobody re-derived (retract.go, unstructured-runtime#172). Its status writes carry the reset;
+	// this covers the pass that makes none.
+	ctx, writes := withStatusWrites(ctx)
+	defer func() { c.retractUnwritten(ctx, evt.ObjectRef, writes) }()
+
 	// THE HANDLER'S DECLARED VERBS (#110, D8), asked ONCE for this pass and object, here: after the
 	// pause short-circuit (a paused pass acts on nothing, so it has nothing to decide) and before the
 	// first decision that reads them. Every later management decision in the pass (the orphan release
@@ -720,7 +726,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		if serr := setConditions(el, condition.ReconcileError(wrapped)); serr != nil {
 			lg.Error(serr, "Cannot set condition")
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, serr))
-		} else if _, perr := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+		} else if _, perr := c.patchStatus(ctx, el, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
 		}); perr != nil {
@@ -943,7 +949,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 					c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, cerr))
 					return cerr
 				}
-				if _, perr := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+				if _, perr := c.patchStatus(ctx, el, tools.UpdateOptions{
 					Pluralizer:    c.pluralizer,
 					DynamicClient: c.dynamicClient,
 					WritesReady:   true,
@@ -989,7 +995,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 					c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, cerr))
 					return cerr
 				}
-				if _, perr := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+				if _, perr := c.patchStatus(ctx, el, tools.UpdateOptions{
 					Pluralizer:    c.pluralizer,
 					DynamicClient: c.dynamicClient,
 					WritesReady:   true,
@@ -1023,7 +1029,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 				return err
 			}
 
-			el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+			el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
 				Pluralizer:    c.pluralizer,
 				DynamicClient: c.dynamicClient,
 				WritesReady:   true,
@@ -1317,7 +1323,7 @@ func (c *Controller) deferPass(ctx context.Context, el *unstructured.Unstructure
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	el, err := tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+	el, err := c.patchStatus(ctx, el, tools.UpdateOptions{
 		Pluralizer:    c.pluralizer,
 		DynamicClient: c.dynamicClient,
 	})
@@ -1524,7 +1530,7 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 			return err
 		}
 
-		e, err = tools.PatchStatusConditions(ctx, e, tools.UpdateOptions{
+		e, err = c.patchStatus(ctx, e, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
 			WritesReady:   readyWritten,
@@ -1578,7 +1584,7 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		}
 		// The handler's observedGeneration rides this patch, with the conditions it describes
 		// (core-provider#831); statusOptions drops it when they carry no Ready.
-		updated, perr := tools.PatchStatusConditions(ctx, el, c.statusOptions(observation.ObservedGeneration, observation.ObservedAnnotationsDigest, observation.Conditions))
+		updated, perr := c.patchStatus(ctx, el, c.statusOptions(observation.ObservedGeneration, observation.ObservedAnnotationsDigest, observation.Conditions))
 		if perr != nil {
 			// Logged, not returned: failing the observe here would turn an unrecordable condition
 			// into a wedged resource, which is the shape the comment above this block warns about.
@@ -1635,7 +1641,10 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
-		if _, err := tools.PatchStatusConditions(ctx, el, absentOpts); err != nil {
+		// Through patchStatus: the retraction is keyed on the cause, and here create is withheld
+		// (this branch is only reached when the decision does not permit it), so a CreateWithheldByPolicy
+		// the handler wrote itself is not retracted either.
+		if _, err := c.patchStatus(ctx, el, absentOpts); err != nil {
 			log.Error(err, "Cannot update status")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
 			return err
@@ -1743,7 +1752,7 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
-		el, err = tools.PatchStatusConditions(ctx, el, statusOpts)
+		el, err = c.patchStatus(ctx, el, statusOpts)
 		if err != nil {
 			log.Error(err, "Cannot update status")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
@@ -1810,7 +1819,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
-		el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+		el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
 			WritesReady:   true,
@@ -1934,7 +1943,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		// the handler returned with it.
 		failedOpts := c.statusOptions(created.ObservedGeneration, "", created.Conditions)
 		failedOpts.WritesReady = true // the runtime's Creating (or the handler's Ready) is written on this path
-		el, err = tools.PatchStatusConditions(ctx, el, failedOpts)
+		el, err = c.patchStatus(ctx, el, failedOpts)
 		if err != nil {
 			log.Error(err, "Cannot update managed resource")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
@@ -1977,7 +1986,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
-		el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+		el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
 			WritesReady:   true,
@@ -2002,7 +2011,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, created.ObservedAnnotationsDigest, created.Conditions))
+	el, err = c.patchStatus(ctx, el, c.statusOptions(created.ObservedGeneration, created.ObservedAnnotationsDigest, created.Conditions))
 	if err != nil {
 		log.Error(err, "Cannot update status")
 		c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
@@ -2052,7 +2061,7 @@ func (c *Controller) createNotRequested(ctx context.Context, ref objectref.Objec
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	if el, err = tools.PatchStatusConditions(ctx, el, c.statusOptions(created.ObservedGeneration, created.ObservedAnnotationsDigest, created.Conditions)); err != nil {
+	if el, err = c.patchStatus(ctx, el, c.statusOptions(created.ObservedGeneration, created.ObservedAnnotationsDigest, created.Conditions)); err != nil {
 		log.Error(err, "Cannot update status")
 		c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
 		return err
@@ -2110,7 +2119,7 @@ func (c *Controller) handleUpdate(ctx context.Context, ref objectref.ObjectRef) 
 			return err
 		}
 
-		el, err = tools.PatchStatusConditions(ctx, e, tools.UpdateOptions{
+		el, err = c.patchStatus(ctx, e, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
 		})
@@ -2135,7 +2144,7 @@ func (c *Controller) handleUpdate(ctx context.Context, ref objectref.ObjectRef) 
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+	el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
 		Pluralizer:    c.pluralizer,
 		DynamicClient: c.dynamicClient,
 	})
@@ -2198,7 +2207,7 @@ func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef) 
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
-		el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+		el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
 			Pluralizer:    c.pluralizer,
 			DynamicClient: c.dynamicClient,
 			WritesReady:   true,
@@ -2223,7 +2232,7 @@ func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef) 
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	el, err = tools.PatchStatusConditions(ctx, el, tools.UpdateOptions{
+	el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
 		Pluralizer:    c.pluralizer,
 		DynamicClient: c.dynamicClient,
 		WritesReady:   true,

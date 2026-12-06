@@ -2,6 +2,7 @@ package condition
 
 import (
 	"fmt"
+	plumbingconditions "github.com/krateo-platformops/plumbing/conditions"
 	"github.com/krateo-platformops/plumbing/managementpolicy"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"time"
@@ -561,6 +562,35 @@ func CreateWithheld(message string) metav1.Condition {
 		Status:             metav1.ConditionFalse,
 		LastTransitionTime: metav1.Now(),
 		Reason:             managementpolicy.ReasonCreateWithheld,
+		Message:            message,
+	}
+}
+
+// ReadyNotObserved is Ready=Unknown/NotObserved with message: the runtime has no current verdict
+// about the object because a Ready it wrote itself (the pause, CreateWithheldByPolicy,
+// CreateNotDeclared, UpdateNotDeclared) was retracted, its cause being gone. The reason literal is
+// plumbing's (conditions.ReasonNotObserved), shared with provider-runtime. Consumers read
+// Unknown/NotObserved as converging: the handler's next Ready replaces it.
+func ReadyNotObserved(message string) metav1.Condition {
+	return metav1.Condition{
+		Type:               TypeReady,
+		Status:             metav1.ConditionUnknown,
+		LastTransitionTime: metav1.Now(),
+		Reason:             plumbingconditions.ReasonNotObserved,
+		Message:            message,
+	}
+}
+
+// SyncedNotObserved is Synced=Unknown/NotObserved with message: the write that retracts a
+// runtime-owned Ready also replaces a stored Synced=False/ReconcilePaused that the pass has not
+// replaced with its own outcome, because a paused Synced beside Ready=Unknown/NotObserved reads as a
+// failure. It says only that no outcome of the current pass is recorded yet.
+func SyncedNotObserved(message string) metav1.Condition {
+	return metav1.Condition{
+		Type:               TypeSynced,
+		Status:             metav1.ConditionUnknown,
+		LastTransitionTime: metav1.Now(),
+		Reason:             plumbingconditions.ReasonNotObserved,
 		Message:            message,
 	}
 }

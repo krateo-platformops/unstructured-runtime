@@ -102,6 +102,13 @@
       "clearsBy": "controller"
     },
     {
+      "reason": "NotObserved",
+      "type": "Ready",
+      "status": "Unknown",
+      "writer": "unstructured-runtime",
+      "clearsBy": "controller"
+    },
+    {
       "reason": "ReconcilePaused",
       "type": "Ready",
       "status": "Unknown",

@@ -55,8 +55,13 @@ func stampedReady(cond metav1.Condition, gen int64) metav1.Condition {
 // THE STORED UNKNOWN IS WHAT KEEPS IT PENDING. The stamp makes the two generations equal, so on the
 // next paused pass the generation test no longer sees a pending change; without the stored-Unknown
 // arm the second pass would flip Ready back to True and the pause would report a verdict for a spec
-// it never applied. It clears only by the annotation being removed: the resumed pass writes its own
-// Ready.
+// it never applied. It clears only by the annotation being removed, and what clears it is the
+// RUNTIME, not the handler (unstructured-runtime#172): the first pass that is not short-circuited by
+// the pause retracts a stored Ready whose reason the runtime wrote (retract.go), to
+// Ready=Unknown/NotObserved with no observedGeneration stamp and no annotations digest, in the same
+// status write as the pass's own conditions. A handler that returns no Ready therefore cannot leave
+// Unknown/ReconcilePaused (or True/ReconcilePaused) standing at observedGeneration == generation as
+// a settled state while nothing reconciles; a handler that does return a Ready replaces it as before.
 func pausedReady(el *unstructured.Unstructured) (metav1.Condition, int64) {
 	gen := el.GetGeneration()
 	pending := gen > tools.StatusObservedGeneration(el)

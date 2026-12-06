@@ -79,6 +79,8 @@ var constructorTable = map[string]func() metav1.Condition{
 	"ReconcileDeferred":            func() metav1.Condition { return ReconcileDeferred("k", time.Time{}) },
 	"ReconcilePaused":              ReconcilePaused,
 	"CreateWithheld":               func() metav1.Condition { return CreateWithheld("m") },
+	"ReadyNotObserved":             func() metav1.Condition { return ReadyNotObserved("m") },
+	"SyncedNotObserved":            func() metav1.Condition { return SyncedNotObserved("m") },
 }
 
 // notEnumerable are exported functions returning a metav1.Condition that do not emit one fixed
