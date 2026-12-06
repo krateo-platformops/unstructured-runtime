@@ -8,7 +8,6 @@ import (
 	"github.com/krateo-platformops/unstructured-runtime/pkg/controller/event"
 	ctrlevent "github.com/krateo-platformops/unstructured-runtime/pkg/controller/event"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/logging"
-	"github.com/krateo-platformops/unstructured-runtime/pkg/meta"
 	metricsserver "github.com/krateo-platformops/unstructured-runtime/pkg/metrics/server"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/pluralizer"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/telemetry"
@@ -77,15 +76,7 @@ type options struct {
 type ownershipTimings struct{ leaseDuration, renewDeadline, retryPeriod time.Duration }
 
 func defaultOptions() options {
-	watchAnnotations := ctrlevent.NewAnnotationEvents()
-	watchAnnotations.Add(ctrlevent.Observe, meta.AnnotationKeyReconciliationPaused, ctrlevent.OnAny, false)
-	watchAnnotations.Add(ctrlevent.Create, meta.AnnotationKeyExternalCreatePending, ctrlevent.OnDelete, false)
-	// #110 D6 (Diego, 2026-11-18: react at once): an edit of either policy annotation is an
-	// annotation-only update, which UpdateFunc ignores unless the annotation is watched (no spec diff),
-	// so a new policy used to take effect only at the next resync. Observe on any change applies it
-	// now; anything already queued is still checked by the dispatch gate in processItem.
-	watchAnnotations.Add(ctrlevent.Observe, meta.AnnotationKeyManagementPolicy, ctrlevent.OnAny, false)
-	watchAnnotations.Add(ctrlevent.Observe, meta.AnnotationKeyDeletionPolicy, ctrlevent.OnAny, false)
+	watchAnnotations := controller.DefaultWatchAnnotations()
 
 	return options{
 		resyncInterval: 3 * time.Minute,

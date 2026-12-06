@@ -60,3 +60,24 @@ func (ae *AnnotationEvents) Add(eventType EventType, annotation string, action A
 		OnAction:   action,
 	})
 }
+
+// AddDistinct adds an event for annotation unless one with the same annotation AND the same action is
+// already registered. Unlike Add, it lets one annotation carry several entries that differ in action
+// (for example OnDelete -> Create beside OnAny -> Observe).
+//
+// ORDER MATTERS. The controller's UpdateFunc walks the list in order and returns on the FIRST entry that
+// triggers, so for an update that satisfies two entries of one annotation only the earlier one queues
+// anything. Register the narrower entry first: an OnDelete entry placed before an OnAny entry still wins
+// on a delete, and the OnAny entry only sees the creates and changes the narrower one does not take.
+func (ae *AnnotationEvents) AddDistinct(eventType EventType, annotation string, action Action) {
+	for _, event := range *ae {
+		if event.Annotation == annotation && event.OnAction == action {
+			return
+		}
+	}
+	*ae = append(*ae, AnnotationEvent{
+		EventType:  eventType,
+		Annotation: annotation,
+		OnAction:   action,
+	})
+}

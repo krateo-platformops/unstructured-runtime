@@ -1,6 +1,7 @@
 package controller
 
 import (
+	plumbingconditions "github.com/krateo-platformops/plumbing/conditions"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/tools"
 	unstructuredtools "github.com/krateo-platformops/unstructured-runtime/pkg/tools/unstructured"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/tools/unstructured/condition"
@@ -17,13 +18,20 @@ import (
 // observedGeneration == generation would read a stale Ready as that generation's verdict. A handler
 // that sets the generation but returns no Ready has not said what it judged, so the stamp is
 // dropped rather than written beside whatever Ready was stored. Zero is no stamp.
-func (c *Controller) statusOptions(handlerGeneration int64, handlerConditions []metav1.Condition) tools.UpdateOptions {
+//
+// The handler's ObservedAnnotationsDigest follows the same rule and is passed on under the same
+// condition, for the same reason: it describes the Ready beside it.
+func (c *Controller) statusOptions(handlerGeneration int64, handlerDigest string, handlerConditions []metav1.Condition) tools.UpdateOptions {
 	opts := tools.UpdateOptions{
 		Pluralizer:    c.pluralizer,
 		DynamicClient: c.dynamicClient,
 	}
-	if handlerGeneration > 0 && hasConditionType(handlerConditions, condition.TypeReady) {
-		opts.ObservedGeneration = handlerGeneration
+	if hasConditionType(handlerConditions, condition.TypeReady) {
+		if handlerGeneration > 0 {
+			opts.ObservedGeneration = handlerGeneration
+		}
+		opts.ObservedAnnotationsDigest = handlerDigest
+		opts.WritesReady = true
 	}
 	return opts
 }
@@ -61,4 +69,11 @@ func pausedReady(el *unstructured.Unstructured) (metav1.Condition, int64) {
 		return condition.ReadyPaused(), 0
 	}
 	return condition.ReadyPausedPending(gen), gen
+}
+
+// judgedDigest is the digest of the judged annotations of el (conditions.JudgedAnnotationsDigest). It
+// is the one place the runtime computes a stamp, and it takes the object the verdict is decided from:
+// callers pass the object they fetched BEFORE the handler ran, never the re-fetched write target.
+func judgedDigest(el *unstructured.Unstructured) string {
+	return plumbingconditions.JudgedAnnotationsDigest(el.GetAnnotations())
 }

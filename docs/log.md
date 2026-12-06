@@ -11,6 +11,11 @@ timestamp: 2026-08-07T00:00:00Z
 
 Curated history (newest first); release notes stay on the git tags.
 
+- **2026-12-05 — judged-annotations stamp (plumbing v1.129.0)**: the default watch set covers every
+  `conditions.JudgedAnnotations()` key (OnAny -> Observe; external-create-pending keeps OnDelete -> Create
+  first), and `status.observedAnnotationsDigest` is written with the Ready in the same status patch: by the
+  handler hook (`ExternalObservation` / `CreateResult.ObservedAnnotationsDigest`), and by the runtime for
+  its own refusals and the pause, from the object judged and never a re-fetched one. See usage.md.
 - **2026-11-13 — CPU saturation step measured over a 10s window (#82)**: ported
   provider-runtime v1.19.0's step. Pressure is the share of the last 10s in
   which some task waited for CPU, from cpu.pressure's cumulative `some total`,

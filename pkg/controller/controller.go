@@ -140,6 +140,13 @@ type CreateResult struct {
 	// lowered, on every path that applies Conditions (success, not requested, and a failed create's
 	// own Ready). Zero is no stamp. Update returns no result, so it has no equivalent.
 	ObservedGeneration int64
+
+	// ObservedAnnotationsDigest: as on ExternalObservation. The digest is of the object the handler
+	// judged; the runtime's own external-create-* marker writes in this pass come after the handler
+	// returns and are not in it, so the stamp differs from the live digest until the confirmation
+	// Observe (queued by the write, and by the marker's own watch event) re-stamps. That is the
+	// fail-safe direction. Empty is no stamp.
+	ObservedAnnotationsDigest string
 }
 
 // A ResultCreator tells the runtime whether its create requested anything.
@@ -228,6 +235,25 @@ type ExternalObservation struct {
 	// that judged the spec: not on a transient error, a Creating or a Deleting. The pause and the
 	// not-declared verdicts are the runtime's own and are stamped by the runtime.
 	ObservedGeneration int64
+
+	// ObservedAnnotationsDigest, when not empty, asks the runtime to write
+	// status.observedAnnotationsDigest with these Conditions, IN THE SAME status patch (the
+	// judged-annotations stamp): "the Ready stored by this write was decided with these annotations in
+	// view". Set it to conditions.JudgedAnnotationsDigest(judged.GetAnnotations()) where judged is the
+	// object this Observe JUDGED (the one it was handed, plus any listed annotation it wrote itself
+	// during the pass). It must NEVER be a digest of an object the handler re-fetched afterwards: that
+	// would stamp a concurrent human edit as judged, and a reader would then trust the old verdict
+	// against annotations it never saw. A stale digest only fails safe (the reader waits, and the
+	// watched edit queues a re-judgement).
+	//
+	// Like ObservedGeneration it is written only on a patch that carries a Ready from Conditions; a
+	// handler that sets it without returning a Ready has not said what it judged, so it is dropped.
+	// Set it only on a pass that judged: not on a transient error (the runtime does not stamp the
+	// error passes either). The runtime's own Ready verdicts (the pause, CreateNotDeclared,
+	// UpdateNotDeclared, CreateWithheldByPolicy) are stamped by the runtime, from the object it judged.
+	//
+	// Empty is no stamp and is exactly the behaviour every existing handler has.
+	ObservedAnnotationsDigest string
 }
 
 type ListWatcherConfiguration struct {
@@ -422,12 +448,15 @@ func (o Options) validate() error {
 }
 
 type Controller struct {
-	metricsServer     metricsserver.Server
-	pluralizer        pluralizer.PluralizerInterface
-	dynamicClient     dynamic.Interface
-	gvr               schema.GroupVersionResource
-	queue             priorityqueue.PriorityQueue[any]
-	items             *sync.Map
+	metricsServer metricsserver.Server
+	pluralizer    pluralizer.PluralizerInterface
+	dynamicClient dynamic.Interface
+	gvr           schema.GroupVersionResource
+	queue         priorityqueue.PriorityQueue[any]
+	items         *sync.Map
+	// ownMarkers holds the external-create-* marker values this runtime is about to write, keyed by
+	// object ID (ownObjectID: the UID, namespace/name when there is none) and key. See noteOwnMarker and the UpdateFunc.
+	ownMarkers        *sync.Map
 	informer          cache.Controller
 	recorder          event.Recorder
 	throttledRecorder event.Recorder
@@ -528,6 +557,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		finalQueue = NewInstrumentedQueue(queue, opts.Metrics)
 	}
 	items := &sync.Map{}
+	ownMarkers := &sync.Map{}
 
 	lw, err := listwatcher.Create(listwatcher.CreateOption{
 		Client:        opts.Client,
@@ -651,6 +681,22 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 					for _, event := range opts.WatchAnnotations {
 						oldValue, oldExists := oldUns.GetAnnotations()[event.Annotation]
 						newValue, newExists := newUns.GetAnnotations()[event.Annotation]
+
+						// THE RUNTIME'S OWN MARKER WRITES QUEUE NOTHING. external-create-pending/-succeeded/
+						// -failed are judged annotations, so a person's edit of them is watched, but the
+						// runtime also writes them on every create attempt, and an annotation event is
+						// queued unrate-limited: each attempt's marker write would become an immediate
+						// Observe, which sees the resource not yet visible and queues a second Create,
+						// ahead of the confirmation Observe and the error backoff. The runtime records
+						// every marker value before it writes it (noteOwnMarkers); an update whose new
+						// value is exactly that recorded value is its own write and is skipped. A removal
+						// (a person clearing the marker, or the runtime's own clear), a changed value and
+						// a value the runtime did not write all still trigger, as before.
+						if newExists && isOwnMarkerKey(event.Annotation) {
+							if v, ok := ownMarkers.Load(markerKey(newUns, event.Annotation)); ok && v == newValue {
+								continue
+							}
+						}
 
 						deletedCondition := !newExists && oldExists
 						createdCondition := newExists && !oldExists
@@ -790,21 +836,9 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 			DeleteFunc: func(obj interface{}) {
 				log := opts.Logger
 
-				// Attempt to cast the object to *unstructured.Unstructured
-				el, ok := obj.(*unstructured.Unstructured)
+				el, ok := deletedObject(obj, ownMarkers, log)
 				if !ok {
-					// If the cast fails, check if it's a Tombstone (DeletedFinalStateUnknown)
-					tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
-					if !ok {
-						log.Warn("Failed to recover object from DeleteFunc: unknown type")
-						return
-					}
-					// Recover the last known state of the object from the tombstone
-					el, ok = tombstone.Obj.(*unstructured.Unstructured)
-					if !ok {
-						log.Warn("Tombstone does not contain an unstructured object")
-						return
-					}
+					return
 				}
 
 				if el.GetDeletionTimestamp() == nil {
@@ -872,6 +906,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		dynamicClient:           opts.Client,
 		gvr:                     opts.GVR,
 		items:                   items,
+		ownMarkers:              ownMarkers,
 		recorder:                opts.Recorder,
 		throttledRecorder:       opts.ThrottledRecorder,
 		logger:                  opts.Logger,

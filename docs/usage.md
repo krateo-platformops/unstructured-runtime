@@ -240,6 +240,71 @@ the stamp **in the same status patch as the conditions it describes**, and never
   `metav1.Condition.ObservedGeneration`, so `SetConditions` erased it on the next write; it now
   round-trips.
 
+## `status.observedAnnotationsDigest` and the watched annotations (judged-annotations stamp)
+
+A Ready verdict can be refuted by an annotation edit (a management-policy fix, a pause, a removed
+`external-create-pending`), and an annotation edit bumps no `metadata.generation`, so
+`observedGeneration == generation` cannot prove a verdict postdates it. Plumbing
+(`conditions.JudgedAnnotations()`, v1.129.0) lists the 13 annotation keys a verdict depends on, and
+`conditions.JudgedAnnotationsDigest` hashes the ones present. A writer stamps
+`status.observedAnnotationsDigest` with that digest in the **same status patch as the Ready**; a
+reader treats a stamp that differs from the digest of the live annotations as "not yet re-judged".
+
+**The watch set (rule 4).** The default watched annotations (`controller.DefaultWatchAnnotations`, what
+the builder starts from) cover every judged key, `OnAny` -> `Observe`, so an annotation-only edit of any
+of them queues a re-judgement. The list is plumbing's: a key added there is watched here without a
+change. `krateo.io/external-create-pending` keeps its `OnDelete` -> `Create` entry, registered first, and
+gains an `OnAny` -> `Observe` one (`AnnotationEvents.AddDistinct`): the update handler returns on the
+first entry that triggers, so removing the marker still queues Create exactly as before and any other
+change queues Observe. `WithWatchAnnotations` still adds keys; passing a judged key replaces that key's
+entries (the caller's explicit choice).
+
+**What stamps (rule 2b).** A pass stamps iff it writes a Ready (or deliberately keeps one):
+
+| Pass | Stamp |
+|---|---|
+| handler returns `Conditions` with a `Ready` and `ObservedAnnotationsDigest` (Observe, and `CreateResult` on success or not-requested) | the handler's digest, in the same patch |
+| `CreateNotDeclared`, `UpdateNotDeclared`, `CreateWithheldByPolicy` written by the runtime | digest of the object Observe was handed |
+| the annotation pause (both branches: Ready kept True, or Unknown while a spec change is pending) | digest of the object the pass fetched and judged |
+| Synced-only writes (up-to-date pass with no handler Ready, a successful update, a withheld update) | none |
+| error and deferral passes: failed Observe, failed create (even beside the handler's own Ready), rate-limit deferral, verb-declaration error | none |
+| Deleting passes | none |
+
+`tools.UpdateOptions.ObservedAnnotationsDigest` carries it into `PatchStatusConditions`, which writes it
+only when the conditions it sends include a Ready.
+
+**The stamp describes the latest Ready write (rule 2d).** A pass that sets a Ready WITHOUT a digest (a
+handler that has not adopted the hook, the runtime's Creating, ObserveFailed, Deleting, ...) removes
+`status.observedAnnotationsDigest` in the same request (a JSON merge-patch `null`), so a stamp from an
+earlier pause or refusal never outlives the Ready it described. A pass that does not set a Ready
+(Synced-only, ReconcileError) leaves it untouched, even though `PatchStatusConditions` re-sends the full
+stored conditions array, Ready included: the signal is explicit (`UpdateOptions.WritesReady`, set by the
+call site that set the Ready), never inferred from the body.
+
+**Handlers (the hook).** Set `ExternalObservation.ObservedAnnotationsDigest` (or
+`CreateResult.ObservedAnnotationsDigest`) to `conditions.JudgedAnnotationsDigest(judged.GetAnnotations())`,
+where `judged` is the object your Observe was handed (plus any listed key you wrote yourself during the
+pass). Empty is no stamp. Never compute it from an object you re-fetched afterwards.
+
+**Never from a re-fetched object (rule 2).** `handleObserve` re-fetches after Observe to have a fresh
+write target. The digest the runtime stamps is taken before Observe runs and carried to the write, so a
+person's edit between the judgement and the write leaves `stamp != live` (the reader waits, and the
+watched edit queues a re-judgement) and never `stamp == live`. A verdict decided from the re-fetched
+object (the management-policy refusals read its annotations) is newer than the stamp at worst, never
+older.
+
+**Listed keys the runtime writes (rule 2c).** `external-create-pending`, `-succeeded` and `-failed` are
+listed. They are written before the stamping status write and take a new value once per create attempt,
+never per pass. They are watched for a person's edit, but the runtime's OWN write of one queues no
+annotation event: annotation events are queued unrate-limited, so each attempt's marker write would become
+an immediate Observe that finds a not-yet-visible resource and queues a second Create ahead of the
+confirmation Observe and the error backoff (measured: 2 create calls in 10s instead of 1 on a handler that
+never converges). The runtime records each marker value before it writes it (`noteOwnMarker`), and the
+UpdateFunc skips a trigger whose new value is exactly that record; a removal, a changed value and a value
+the runtime did not write still trigger. A handler's stamp on a create result cannot include the markers
+the runtime writes after the handler returns, so it reads `stamp != live` until the next Observe (the
+post-write confirmation, a retry or the resync) re-stamps: fail-safe, the reader waits.
+
 ## Condition reasons: the writer table
 
 `docs/ready-reasons.json` (`schemaVersion`, `writer`, `reasons`; the human table with since, meaning and why is `docs/ready-reasons.md`) is this runtime's machine-readable table of every condition it can

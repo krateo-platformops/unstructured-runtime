@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/krateo-platformops/plumbing/conditions"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/controller/event"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/meta"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/metrics/server"
@@ -194,4 +195,18 @@ func TestWithOwnershipTimings(t *testing.T) {
 	require.Nil(t, o.ownershipTimings)
 	WithOwnershipTimings(30*time.Second, 20*time.Second, 5*time.Second)(&o)
 	require.Equal(t, &ownershipTimings{30 * time.Second, 20 * time.Second, 5 * time.Second}, o.ownershipTimings)
+}
+
+// Every judged annotation (plumbing conditions.JudgedAnnotations) is in the builder's default watch set,
+// and WithWatchAnnotations still adds to it. The events themselves are driven through the real UpdateFunc
+// in pkg/controller (TestWatchSet_*).
+func TestDefaultOptions_WatchEveryJudgedAnnotation(t *testing.T) {
+	o := defaultOptions()
+	for _, j := range conditions.JudgedAnnotations() {
+		require.True(t, o.watchAnnotations.HasAnnotation(j.Key), "%s is judged but not watched", j.Key)
+	}
+
+	WithWatchAnnotations(event.AnnotationEvent{EventType: event.Update, Annotation: "example.org/extra", OnAction: event.OnChange})(&o)
+	require.True(t, o.watchAnnotations.HasAnnotation("example.org/extra"))
+	require.True(t, o.watchAnnotations.HasAnnotation(meta.AnnotationKeyExternalCreatePending))
 }

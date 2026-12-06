@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 
+	plumbingconditions "github.com/krateo-platformops/plumbing/conditions"
 	contextutils "github.com/krateo-platformops/unstructured-runtime/pkg/context"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/pluralizer"
+	"github.com/krateo-platformops/unstructured-runtime/pkg/tools/unstructured/condition"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -27,6 +29,27 @@ type UpdateOptions struct {
 	// (see the guard in PatchStatusConditions): a stamp must never land without the verdict it
 	// belongs to.
 	ObservedGeneration int64
+
+	// ObservedAnnotationsDigest, when not empty, makes PatchStatusConditions write
+	// status.observedAnnotationsDigest IN THE SAME PATCH as status.conditions, and only when those
+	// conditions carry a Ready: the stamp says "the Ready stored by this write was decided with these
+	// annotations in view", so a write with no Ready (a Synced-only write) never carries one, whatever
+	// the caller passed. Empty is "no stamp" and is today's behaviour.
+	//
+	// The value is the caller's to get right, and it is NEVER computed here: it must be
+	// conditions.JudgedAnnotationsDigest of the annotations of the object the verdict was COMPUTED FROM
+	// (with that pass's own annotation writes applied), not of `el`, which several callers re-fetch to
+	// have a fresh write target. A digest taken from the write target would stamp a concurrent human
+	// edit as judged. It is ignored by every other function in this package.
+	ObservedAnnotationsDigest string
+
+	// WritesReady says this write carries a Ready that THIS pass decided (written or deliberately kept
+	// by the pass), as opposed to a Synced-only write that merely re-sends the stored conditions.
+	// status.observedAnnotationsDigest always describes the LATEST Ready write, so a write with
+	// WritesReady and no ObservedAnnotationsDigest REMOVES the field in the same request (a JSON merge
+	// patch `null`), instead of leaving a stamp that no longer describes the Ready. Without WritesReady
+	// the field is left untouched. Callers that stamp need not set it.
+	WritesReady bool
 }
 
 // StatusObservedGeneration returns status.observedGeneration of el, or 0 when it is absent or not a
@@ -207,6 +230,25 @@ func PatchStatusConditions(ctx context.Context, el *unstructured.Unstructured, o
 	if opts.ObservedGeneration > StatusObservedGeneration(el) {
 		status["observedGeneration"] = opts.ObservedGeneration
 	}
+	// THE ANNOTATIONS STAMP RIDES THE CONDITIONS TOO, and only beside a Ready (the contract's rule 2b):
+	// the guard is here, not only in the callers, so a Synced-only write cannot stamp even by mistake.
+	// A Ready written WITHOUT a digest clears the stored one in the same request: the stamp always
+	// describes the latest Ready write, and an old stamp beside a newer unstamped Ready would make a
+	// reader wait until timeout on a healthy object. The patch type is a JSON merge patch (RFC 7386),
+	// where an explicit null deletes the key. A write that is not a Ready write leaves it untouched.
+	//
+	// THE SIGNAL IS EXPLICIT (WritesReady, set by the call site that set the Ready), never inferred from
+	// the body: this function sends the FULL stored conditions array, so the stored Ready rides along on
+	// every Synced-only or error write, and "the body contains a Ready" would null a valid stamp on each
+	// of them. The digest itself is still only written beside a Ready in the body.
+	switch {
+	case opts.ObservedAnnotationsDigest != "":
+		if rawConditionsCarryReady(conditions) {
+			status[plumbingconditions.StatusFieldObservedAnnotationsDigest] = opts.ObservedAnnotationsDigest
+		}
+	case opts.WritesReady:
+		status[plumbingconditions.StatusFieldObservedAnnotationsDigest] = nil
+	}
 	body, err := json.Marshal(map[string]any{"status": status})
 	if err != nil {
 		return el, fmt.Errorf("marshalling the status.conditions patch: %w", err)
@@ -220,4 +262,24 @@ func PatchStatusConditions(ctx context.Context, el *unstructured.Unstructured, o
 	}
 
 	return res, nil
+}
+
+// rawConditionsCarryReady reports whether the raw status.conditions slice has a Ready entry.
+func rawConditionsCarryReady(conditions []any) bool {
+	for _, c := range conditions {
+		if m, ok := c.(map[string]any); ok && m["type"] == condition.TypeReady {
+			return true
+		}
+	}
+	return false
+}
+
+// StatusObservedAnnotationsDigest returns status.observedAnnotationsDigest of el, or "" when it is
+// absent or not a string.
+func StatusObservedAnnotationsDigest(el *unstructured.Unstructured) string {
+	if el == nil {
+		return ""
+	}
+	s, _, _ := unstructured.NestedString(el.Object, "status", plumbingconditions.StatusFieldObservedAnnotationsDigest)
+	return s
 }
