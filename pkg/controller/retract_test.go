@@ -12,7 +12,6 @@ import (
 	"github.com/krateo-platformops/plumbing/conditions"
 	"github.com/krateo-platformops/plumbing/managementpolicy"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/meta"
-	"github.com/krateo-platformops/unstructured-runtime/pkg/ratelimit"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/tools/unstructured/condition"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -260,4 +259,108 @@ func TestRetract_RecordedDeferralStillRetracts(t *testing.T) {
 	requireNotObservedReady(t, f.get())
 }
 
-var _ = ratelimit.DeferThrottled
+// deferringDeclarer declares verbs and opts in to the rate-limit gate, so a throttled key makes the
+// pass return AFTER the declared verbs were asked and BEFORE Observe.
+type deferringDeclarer struct{ *declaringClient }
+
+func (deferringDeclarer) RateLimitKey(*unstructured.Unstructured) (string, error) {
+	return "k.example.com", nil
+}
+
+type causeCase struct {
+	name        string
+	stored      metav1.Condition
+	annotations map[string]string
+	holds       []managementpolicy.Verb // declared verbs while the cause still holds (nil: no verb information)
+	gone        []managementpolicy.Verb // declared verbs once the cause is gone
+	goneAnn     map[string]string       // annotations once the cause is gone
+}
+
+func causeCases() []causeCase {
+	all := []managementpolicy.Verb{vObserve, vCreate, vUpdate, vDelete}
+	withheld := map[string]string{meta.AnnotationKeyManagementPolicy: "observe-delete"}
+	return []causeCase{
+		{name: "CreateNotDeclared", stored: condition.CreateNotDeclared("m"), holds: []managementpolicy.Verb{vObserve}, gone: all},
+		{name: "UpdateNotDeclared", stored: condition.UpdateNotDeclared("m"), holds: []managementpolicy.Verb{vObserve, vCreate}, gone: all},
+		{name: "CreateWithheldByPolicy", stored: condition.CreateWithheld("m"), annotations: withheld, goneAnn: map[string]string{}},
+	}
+}
+
+func (f *genFixture) setAnnotations(a map[string]string) {
+	f.t.Helper()
+	u := f.get()
+	u.SetAnnotations(a)
+	_, err := f.opts.Client.Resource(f.opts.GVR).Namespace(f.opts.Namespace).Update(context.TODO(), u, metav1.UpdateOptions{})
+	require.NoError(f.t, err)
+}
+
+// A runtime-owned reason is retracted ONLY when this pass shows its cause is gone. Stored
+// CreateNotDeclared / UpdateNotDeclared / CreateWithheldByPolicy, then a pre-Observe deferral with the
+// cause still present: Ready and the annotations digest are unchanged. The same with the cause
+// removed: NotObserved, digest cleared.
+func TestRetract_CauseKeyed_PreObserveDeferral(t *testing.T) {
+	for _, tc := range causeCases() {
+		t.Run(tc.name+"/cause still holds", func(t *testing.T) {
+			cli := deferringDeclarer{&declaringClient{declared: tc.holds}}
+			f := newGenFixture(t, "cause-holds", 1, 0, []metav1.Condition{tc.stored}, tc.annotations, cli)
+			f.setDigest("d1")
+			f.ctrl.governor = throttled("k.example.com")
+			before := conditionOf(t, f.get(), condition.TypeReady)
+
+			require.Error(t, f.observe())
+
+			require.Equal(t, int32(0), int32(cli.observed), "premise: the pass returned before Observe")
+			after := conditionOf(t, f.get(), condition.TypeReady)
+			require.Equal(t, tc.stored.Reason, after.Reason, "retracted while its cause still holds")
+			require.Equal(t, before.Status, after.Status)
+			require.Equal(t, "d1", f.digest(), "the digest was cleared")
+			require.Equal(t, condition.ReasonReconcileDeferred, conditionOf(t, f.get(), condition.TypeSynced).Reason, "control: the pass did write status")
+		})
+		t.Run(tc.name+"/cause removed", func(t *testing.T) {
+			cli := deferringDeclarer{&declaringClient{declared: tc.gone}}
+			f := newGenFixture(t, "cause-gone", 1, 0, []metav1.Condition{tc.stored}, tc.annotations, cli)
+			f.setDigest("d1")
+			if tc.goneAnn != nil {
+				f.setAnnotations(tc.goneAnn)
+			}
+			f.ctrl.governor = throttled("k.example.com")
+
+			require.Error(t, f.observe())
+
+			requireNotObservedReady(t, f.get())
+			require.Empty(t, f.digest(), "the digest survived the retraction")
+		})
+	}
+}
+
+// The declared-verbs ask fails: the cause is unknown, so nothing is retracted.
+func TestRetract_CauseKeyed_DeclaredVerbsErrorLeavesTheReady(t *testing.T) {
+	for _, tc := range causeCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := &declaringClient{declaredErr: context.DeadlineExceeded}
+			f := newGenFixture(t, "cause-unknown", 1, 0, []metav1.Condition{tc.stored}, tc.annotations, cli)
+			f.setDigest("d1")
+
+			require.Error(t, f.observe())
+
+			after := conditionOf(t, f.get(), condition.TypeReady)
+			require.Equal(t, tc.stored.Reason, after.Reason)
+			require.Equal(t, "d1", f.digest())
+			require.Equal(t, condition.ReasonReconcileError, conditionOf(t, f.get(), condition.TypeSynced).Reason, "control: the pass did write status")
+		})
+	}
+}
+
+// A handler that wrote CreateWithheldByPolicy itself, with the withholding still in force, keeps it
+// through the absent-under-policy write (which now goes through patchStatus).
+func TestRetract_CauseKeyed_HandlerWrittenWithheldSurvivesTheAbsentWrite(t *testing.T) {
+	ann := map[string]string{meta.AnnotationKeyManagementPolicy: "observe"}
+	f := newGenFixture(t, "cause-handler", 1, 0, nil, ann, &verdictClient{obs: ExternalObservation{
+		ResourceExists: false,
+		Conditions:     []metav1.Condition{condition.CreateWithheld("the handler's own message")},
+	}})
+	require.Error(t, f.observe())
+	ready := conditionOf(t, f.get(), condition.TypeReady)
+	require.Equal(t, managementpolicy.ReasonCreateWithheld, ready.Reason)
+	require.Equal(t, "the handler's own message", ready.Message)
+}

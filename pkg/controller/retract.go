@@ -23,9 +23,10 @@ import (
 // generation stayed after the annotation was removed and a consumer read a settled, deliberate state
 // while nothing reconciled.
 //
-// THE RULE. A pass that is not short-circuited by the pause never leaves a runtime-owned Ready it did
-// not itself re-derive: the stored one becomes Ready=Unknown/NotObserved, and the usual contract
-// (the handler's Observe sets Ready) takes over.
+// THE RULE. A pass that is not short-circuited by the pause retracts a stored runtime-owned Ready
+// ONLY WHEN THIS PASS SHOWS ITS CAUSE IS GONE (causeGone): the stored one becomes
+// Ready=Unknown/NotObserved, and the usual contract (the handler's Observe sets Ready) takes over.
+// A cause that still holds, or cannot be told, leaves the Ready and its digest untouched.
 //
 // WHERE IT IS APPLIED. Every status write of a pass goes through patchStatus. A write that sets
 // Ready (opts.WritesReady) is the pass's own verdict and is left alone, which is also what keeps a
@@ -38,12 +39,13 @@ import (
 // verdict, and the field is only ever raised), and it writes no digest: it is a write that sets Ready,
 // so the tools layer removes status.observedAnnotationsDigest (judged-annotations rule 2d).
 
-// runtimeOwnedReady reports whether c is a Ready condition whose reason only the runtime writes: the
-// stored value is the runtime's statement, and a handler that returns no Ready will not replace it.
-// Reasons the handler may also write (Creating, Deleting, Available, Unavailable, ZeroEvidence) are
-// handler-owned and never match. The create-outcome reasons and ObserveFailed are the runtime's too
-// but are deliberately not retracted here: they are re-derived or escalated from the stored value on
-// the passes that matter (createoutcome_escalation.go reads it).
+// runtimeOwnedReady reports whether c is a Ready condition whose reason the runtime writes: the
+// stored value is a statement about a CAUSE (the pause, the management policy, the declared verbs),
+// and a handler that returns no Ready will not replace it. Reasons the handler may also write
+// (Creating, Deleting, Available, Unavailable, ZeroEvidence) never match. The create-outcome reasons
+// and ObserveFailed are the runtime's too but are deliberately not retracted here: they are
+// re-derived or escalated from the stored value on the passes that matter
+// (createoutcome_escalation.go reads it).
 func runtimeOwnedReady(c metav1.Condition) bool {
 	if c.Type != condition.TypeReady {
 		return false
@@ -57,18 +59,46 @@ func runtimeOwnedReady(c metav1.Condition) bool {
 	return false
 }
 
-// retractRuntimeReady resets, in memory on el, a stored runtime-owned Ready to Unknown/NotObserved,
+// causeGone reports whether THIS pass shows that the cause behind the stored runtime-owned Ready c is
+// gone. A reason means the same whoever wrote it, so a handler-written one follows the same test.
+//
+//   - ReconcilePaused: the pass is past the pause short-circuit, so the annotation is gone.
+//   - CreateNotDeclared / UpdateNotDeclared: the verbs this pass's handler declared (asked once,
+//     after the pause, and carried in the context) now include create / update. When asking failed,
+//     or the handler gives no verb information, the pass has none (nil) and the cause is UNKNOWN:
+//     the Ready is left, because retracting a cause that still holds makes Ready flap
+//     terminal -> converging -> terminal with nothing changed.
+//   - CreateWithheldByPolicy: this pass's management decision, the one the pass itself uses
+//     (decisionFor), now permits create.
+func causeGone(ctx context.Context, el *unstructured.Unstructured, c metav1.Condition) bool {
+	dec := decisionFor(ctx, el)
+	switch c.Reason {
+	case condition.ReasonReconcilePausedReady:
+		return true
+	case managementpolicy.ReasonCreateNotDeclared:
+		return dec.Declared != nil && dec.Why(managementpolicy.Create) != managementpolicy.NotDeclared
+	case managementpolicy.ReasonUpdateNotDeclared:
+		return dec.Declared != nil && dec.Why(managementpolicy.Update) != managementpolicy.NotDeclared
+	case managementpolicy.ReasonCreateWithheld:
+		return dec.May(managementpolicy.Create)
+	}
+	return false
+}
+
+// retractRuntimeReady resets, in memory on el, a stored runtime-owned Ready whose cause is gone (causeGone) to Unknown/NotObserved,
 // and a Synced that is still the pause's (False/ReconcilePaused) to Synced=Unknown/NotObserved. It
 // reports whether it changed anything. Synced is replaced only here, with the Ready: the write that
 // retracts a paused Ready must not leave the paused Synced beside it.
-func retractRuntimeReady(el *unstructured.Unstructured) (bool, error) {
+func retractRuntimeReady(ctx context.Context, el *unstructured.Unstructured) (bool, error) {
 	var stale *metav1.Condition
 	var syncedPaused bool
 	for _, have := range unstructuredtools.GetConditions(el) {
 		have := have
 		switch {
 		case runtimeOwnedReady(have):
-			stale = &have
+			if causeGone(ctx, el, have) {
+				stale = &have
+			}
 		case have.Type == condition.TypeSynced && have.Status == metav1.ConditionFalse && have.Reason == condition.ReasonReconcilePaused:
 			syncedPaused = true
 		}
@@ -108,7 +138,7 @@ func statusWritesFrom(ctx context.Context) *passWrites {
 // the pass wrote.
 func (c *Controller) patchStatus(ctx context.Context, el *unstructured.Unstructured, opts tools.UpdateOptions) (*unstructured.Unstructured, error) {
 	if !opts.WritesReady {
-		if changed, err := retractRuntimeReady(el); err == nil && changed {
+		if changed, err := retractRuntimeReady(ctx, el); err == nil && changed {
 			opts.WritesReady = true
 			opts.ObservedAnnotationsDigest = ""
 		}
@@ -134,7 +164,7 @@ func (c *Controller) retractUnwritten(ctx context.Context, ref objectref.ObjectR
 	if err != nil {
 		return // gone, or unreadable: there is nothing to retract on an object we cannot read
 	}
-	changed, err := retractRuntimeReady(el)
+	changed, err := retractRuntimeReady(ctx, el)
 	if err != nil || !changed {
 		return
 	}

@@ -1641,16 +1641,13 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
 		}
-		// DIRECT, NOT patchStatus: when write is false the handler wrote CreateWithheldByPolicy itself
-		// (persistHandlerConditions above stored it), and the retraction cannot tell its reason from
-		// the runtime's. The pass did write, so it is recorded as such.
-		if _, err := tools.PatchStatusConditions(ctx, el, absentOpts); err != nil {
+		// Through patchStatus: the retraction is keyed on the cause, and here create is withheld
+		// (this branch is only reached when the decision does not permit it), so a CreateWithheldByPolicy
+		// the handler wrote itself is not retracted either.
+		if _, err := c.patchStatus(ctx, el, absentOpts); err != nil {
 			log.Error(err, "Cannot update status")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
 			return err
-		}
-		if w := statusWritesFrom(ctx); w != nil {
-			w.wrote.Store(true)
 		}
 		return passErr
 	}
