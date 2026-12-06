@@ -143,8 +143,15 @@ type aimd struct {
 	startMu     sync.Mutex
 	starters    int
 	stopSampler context.CancelFunc
-	// samplers counts running sampler loops, for tests.
+	// samplers counts sampler loops that are running or about to run: it is raised by the caller
+	// BEFORE the loop starts and lowered after it returns, so there is no window in which a started
+	// governor reads as not started. LocalCause reads it.
 	samplers atomic.Int32
+	// samplerDone is closed when the Shared sampler's loop has returned. Start waits on it after the
+	// last starter leaves, so "the last starter returned" implies "the sampler is not running".
+	samplerDone chan struct{}
+	// notStartedLogged limits the "sampler is not running" warning to once per episode.
+	notStartedLogged atomic.Bool
 }
 
 // SharedLocalGate is implemented by a governor that may be shared by several controllers
@@ -170,8 +177,29 @@ type Starter interface {
 	Start(ctx context.Context) error
 }
 
-// causeSamplerNotStarted explains a local deferral on a governor whose sampler is not running. It
-// is a wiring defect, and it must show on the object.
+// LocalCauser is implemented by a governor whose local capacity can be untrustworthy: a saturation
+// governor (NewWithSaturation) whose sampler is not running. LocalCause returns the cause, or "" when
+// there is none. A consumer surfaces a non-empty cause where operators look (a status condition, a
+// metric attribute), as the governor's own Warn logs do in the logs; the gate itself keeps enforcing
+// the last capacity. A governor without saturation implements it and always returns "". Both
+// constructors return a Governor that satisfies it, so assert on the interface:
+//
+//	if lc, ok := g.(ratelimit.LocalCauser); ok { cause := lc.LocalCause() }
+type LocalCauser interface {
+	LocalCause() string
+}
+
+// causeSamplerNotStarted is the LocalCause of a saturation governor whose sampler is not running:
+// never started, or every Start's ctx has ended. Local capacity is then frozen at whatever the last
+// sample published (1 before the first), which no longer follows CPU pressure. It is a wiring
+// defect, and it must be visible.
+//
+// THE GATE KEEPS ENFORCING THAT CAPACITY. AcquireLocal blocks rather than deferring, so there is no
+// Deferral to carry the cause; it is reported by LocalCause and logged at Warn (when the sampler
+// stops, and once per episode by an AcquireLocal that has to wait). Admitting everything instead
+// would silently raise throughput from the frozen capacity to the Ceiling, which is a larger
+// change than the defect and in the unsafe direction. Start is restartable: a new Start runs a
+// fresh sampler and the cause clears.
 const causeSamplerNotStarted = "saturation sampler is not running: start the governor (the controller does this in Run)"
 
 // NewWithSaturation returns a governor that, besides the rate-limit signals, bounds every gated pass
@@ -206,6 +234,8 @@ func (g *aimd) Start(ctx context.Context) error {
 		return nil
 	}
 	if !g.opts.Shared {
+		g.samplers.Add(1)
+		defer g.samplerStopped()
 		return g.runSampler(ctx)
 	}
 	g.startMu.Lock()
@@ -213,7 +243,14 @@ func (g *aimd) Start(ctx context.Context) error {
 	if g.starters == 1 {
 		sctx, cancel := context.WithCancel(context.Background())
 		g.stopSampler = cancel
-		go func() { _ = g.runSampler(sctx) }()
+		done := make(chan struct{})
+		g.samplerDone = done
+		g.samplers.Add(1)
+		go func() {
+			defer close(done)
+			defer g.samplerStopped()
+			_ = g.runSampler(sctx)
+		}()
 	}
 	g.startMu.Unlock()
 	<-ctx.Done()
@@ -221,14 +258,33 @@ func (g *aimd) Start(ctx context.Context) error {
 	g.starters--
 	if g.starters == 0 {
 		g.stopSampler()
+		<-g.samplerDone // the loop only waits for a tick or its ctx, and takes g.mu, never startMu
 	}
 	g.startMu.Unlock()
 	return nil
 }
 
+// samplerStopped lowers the running count and, when it was the last sampler, says that local capacity
+// is now frozen.
+func (g *aimd) samplerStopped() {
+	if g.samplers.Add(-1) == 0 {
+		g.log.Warn("Saturation sampler stopped: local capacity is frozen at its last value until the governor is started again",
+			"capacity", g.local.Load().capacity, "cause", causeSamplerNotStarted)
+	}
+}
+
+// LocalCause is why the local capacity cannot be trusted: causeSamplerNotStarted while a saturation
+// governor's sampler is not running, else "". A governor without saturation has no sampler and never
+// reports it.
+func (g *aimd) LocalCause() string {
+	if g.sat != nil && g.samplers.Load() == 0 {
+		return causeSamplerNotStarted
+	}
+	return ""
+}
+
 func (g *aimd) runSampler(ctx context.Context) error {
-	g.samplers.Add(1)
-	defer g.samplers.Add(-1)
+	g.notStartedLogged.Store(false)
 	g.log.Info("Saturation sampler started", "cgroup", g.sat.dir, "samplePeriod", g.sat.opts.SamplePeriod.String())
 	g.sample()
 	t := time.NewTicker(g.sat.opts.SamplePeriod)
@@ -304,6 +360,11 @@ func (g *aimd) AcquireLocal(ctx context.Context) (func(), bool) {
 		}
 		wake := g.localChanged
 		g.mu.Unlock()
+
+		// About to wait on a capacity that nothing is updating: say so, once per episode.
+		if cause := g.LocalCause(); cause != "" && g.notStartedLogged.CompareAndSwap(false, true) {
+			g.log.Warn("Waiting for a local slot while the saturation sampler is not running", "cause", cause)
+		}
 
 		select {
 		case <-wake:

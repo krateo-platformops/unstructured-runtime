@@ -11,6 +11,14 @@ timestamp: 2026-08-07T00:00:00Z
 
 Curated history (newest first); release notes stay on the git tags.
 
+- **2026-12-06 — a saturation governor whose sampler is not running says so (#179)**: `LocalCause()`
+  (exported interface `ratelimit.LocalCauser`, implemented by both constructors' Governor; a consumer surfaces it)
+  on the saturation governor returns `causeSamplerNotStarted` while no sampler runs (never started, or
+  the last `Start`'s ctx ended; a Shared governor only after its LAST starter leaves), and `""`
+  otherwise or without saturation. The gate keeps enforcing the frozen capacity (no throughput
+  change; `AcquireLocal` blocks, so there is no `Deferral` to carry it); the cause is logged at Warn
+  when the sampler stops and once per episode by an `AcquireLocal` that has to wait. `Start` stays
+  restartable.
 - **2026-12-05 — judged-annotations stamp (plumbing v1.129.0)**: the default watch set covers every
   `conditions.JudgedAnnotations()` key (OnAny -> Observe; external-create-pending keeps OnDelete -> Create
   first), and `status.observedAnnotationsDigest` is written with the Ready in the same status patch: by the
