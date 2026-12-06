@@ -10,6 +10,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 )
 
@@ -127,4 +129,54 @@ func TestWatchSet_OwnMarkerWritesQueueNothing(t *testing.T) {
 			require.Equal(t, ctrlevent.Create, ev[0].EventType, "removal still queues Create")
 		})
 	}
+}
+
+func ownMarkerEntries(c *Controller) int {
+	n := 0
+	c.ownMarkers.Range(func(_, _ any) bool { n++; return true })
+	return n
+}
+
+// The record of an object's own markers goes when the informer delivers its delete, and a recreated
+// object of the same name does not inherit the old record. Tombstones are pruned too.
+func TestWatchSet_OwnMarkerRecordsArePrunedOnDelete(t *testing.T) {
+	h := newWatchHarness(t, "prune", DefaultWatchAnnotations(), nil)
+	h.ctrl.SetExternalClient(&neverConvergesClient{mode: "succeeds"})
+	ref := objectref.ObjectRef{APIVersion: "test.example.org/v1", Kind: "Test", Name: "prune", Namespace: h.opts.Namespace}
+	require.NoError(t, h.ctrl.handleCreate(context.TODO(), ref))
+	require.Greater(t, ownMarkerEntries(h.ctrl), 0, "premise: the runtime's own marker write was recorded")
+
+	// An object is deleted: the informer's DeleteFunc must drop its records. The object carries a
+	// deletion timestamp so the delete is the normal one.
+	err := h.opts.Client.Resource(h.opts.GVR).Namespace(h.opts.Namespace).Delete(context.TODO(), "prune", metav1.DeleteOptions{})
+	require.NoError(t, err)
+	deadline := time.Now().Add(3 * time.Second)
+	for ownMarkerEntries(h.ctrl) > 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.Equal(t, 0, ownMarkerEntries(h.ctrl), "no entry for the deleted object remains")
+	h.drain()
+}
+
+// Entries are keyed by UID: two objects with the same name and different UIDs do not share a record, and
+// forgetting one leaves the other.
+func TestOwnMarkers_KeyedByUIDAndPrunedPerObject(t *testing.T) {
+	c := &Controller{ownMarkers: &sync.Map{}}
+	mk := func(uid string) *unstructured.Unstructured {
+		o := createTestUnstructured("same-name", "ns")
+		o.SetUID(types.UID(uid))
+		meta.SetExternalCreatePending(o, time.Now())
+		return o
+	}
+	a, b := mk("uid-a"), mk("uid-b")
+	c.noteOwnMarker(a, meta.AnnotationKeyExternalCreatePending)
+	require.Equal(t, 1, ownMarkerEntries(c))
+	_, hit := c.ownMarkers.Load(markerKey(b, meta.AnnotationKeyExternalCreatePending))
+	require.False(t, hit, "a recreated object of the same name does not inherit the record")
+	c.noteOwnMarker(b, meta.AnnotationKeyExternalCreatePending)
+	require.Equal(t, 2, ownMarkerEntries(c))
+	forgetOwnMarkers(c.ownMarkers, a)
+	require.Equal(t, 1, ownMarkerEntries(c))
+	c.forgetOwnMarker(b, meta.AnnotationKeyExternalCreatePending)
+	require.Equal(t, 0, ownMarkerEntries(c))
 }

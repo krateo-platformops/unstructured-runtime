@@ -1080,6 +1080,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		} else {
 			mutate = func(o *unstructured.Unstructured) {
 				meta.RemoveAnnotations(o, meta.AnnotationKeyExternalCreatePending)
+				c.forgetOwnMarker(o, meta.AnnotationKeyExternalCreatePending)
 			}
 		}
 

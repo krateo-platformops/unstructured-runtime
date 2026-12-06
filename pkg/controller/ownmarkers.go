@@ -1,6 +1,9 @@
 package controller
 
 import (
+	"strings"
+	"sync"
+
 	"github.com/krateo-platformops/unstructured-runtime/pkg/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -21,8 +24,37 @@ func isOwnMarkerKey(key string) bool {
 	return false
 }
 
+// ownObjectID identifies the object an entry belongs to: its UID, so an object recreated under the same
+// name does not inherit the old one's record, falling back to namespace/name where an object carries no
+// UID (the fake clients of tests).
+func ownObjectID(o *unstructured.Unstructured) string {
+	if uid := string(o.GetUID()); uid != "" {
+		return "uid:" + uid
+	}
+	return "name:" + o.GetNamespace() + "/" + o.GetName()
+}
+
 func markerKey(o *unstructured.Unstructured, key string) string {
-	return o.GetNamespace() + "/" + o.GetName() + "/" + key
+	return ownObjectID(o) + "|" + key
+}
+
+// forgetOwnMarkers drops every record of o. The informer's DeleteFunc calls it (tombstones included), so
+// a long-running controller with object churn keeps no entry for an object that is gone.
+func forgetOwnMarkers(m *sync.Map, o *unstructured.Unstructured) {
+	prefix := ownObjectID(o) + "|"
+	m.Range(func(k, _ any) bool {
+		if s, ok := k.(string); ok && strings.HasPrefix(s, prefix) {
+			m.Delete(k)
+		}
+		return true
+	})
+}
+
+// forgetOwnMarker drops the record of one marker the runtime itself removes.
+func (c *Controller) forgetOwnMarker(o *unstructured.Unstructured, key string) {
+	if c.ownMarkers != nil {
+		c.ownMarkers.Delete(markerKey(o, key))
+	}
 }
 
 // noteOwnMarker records the value of the external-create-* marker `key` currently on el, which the

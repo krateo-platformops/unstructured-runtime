@@ -853,6 +853,10 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 					}
 				}
 
+				// The object is gone from the informer, deleted or not (tombstones included): its marker
+				// records go with it, so churn cannot grow the map without bound.
+				forgetOwnMarkers(ownMarkers, el)
+
 				if el.GetDeletionTimestamp() == nil {
 					log.WithValues(
 						"name", el.GetName(),
