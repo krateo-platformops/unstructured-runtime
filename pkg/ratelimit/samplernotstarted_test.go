@@ -41,6 +41,23 @@ func waitCause(t *testing.T, g *aimd, want string, what string) {
 	}
 }
 
+func waitStarters(t *testing.T, g *aimd, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		g.startMu.Lock()
+		n := g.starters
+		g.startMu.Unlock()
+		if n == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d registered starters, have %d", want, n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func waitReturned(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
 	select {
@@ -82,6 +99,10 @@ func TestSamplerNotStartedSharedReportsAfterTheLastStarter(t *testing.T) {
 	}
 	cancelA, retA := startAsync(g)
 	cancelB, retB := startAsync(g)
+	// Both Starts must have REGISTERED before the first is cancelled. A cause of "" only proves the first
+	// has: cancelling A before B reached starters++ takes starters 1 -> 0 -> 1, and the sampler then
+	// legitimately stops and restarts (found in CI, 4 failures in 900 runs).
+	waitStarters(t, g, 2)
 	waitCause(t, g, "", "two starters running")
 	cancelA()
 	waitReturned(t, retA, "first starter")
