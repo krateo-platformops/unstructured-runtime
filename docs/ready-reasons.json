@@ -14,12 +14,6 @@
   },
   "reasons": [
     {
-      "reason": "Available",
-      "type": "Ready",
-      "status": "True",
-      "writer": "unstructured-runtime"
-    },
-    {
       "reason": "ReconcilePaused",
       "type": "Ready",
       "status": "True",
@@ -36,7 +30,7 @@
       "type": "Ready",
       "status": "False",
       "writer": "unstructured-runtime",
-      "clearsBy": "outside"
+      "clearsBy": "undetermined"
     },
     {
       "reason": "CreateOutcomeUnanswerable",
@@ -64,7 +58,7 @@
       "type": "Ready",
       "status": "False",
       "writer": "unstructured-runtime",
-      "clearsBy": "outside"
+      "clearsBy": "metadata"
     },
     {
       "reason": "Creating",
@@ -88,13 +82,6 @@
       "clearsBy": "outside"
     },
     {
-      "reason": "Unavailable",
-      "type": "Ready",
-      "status": "False",
-      "writer": "unstructured-runtime",
-      "clearsBy": "controller"
-    },
-    {
       "reason": "ObserveFailed",
       "type": "Ready",
       "status": "Unknown",
@@ -114,13 +101,9 @@
       "status": "Unknown",
       "writer": "unstructured-runtime",
       "clearsBy": "deliberate"
-    },
-    {
-      "reason": "ZeroEvidence",
-      "type": "Ready",
-      "status": "Unknown",
-      "writer": "unstructured-runtime",
-      "clearsBy": "deliberate"
     }
-  ]
+  ],
+  "_undetermined": {
+    "Ready/CreateNotDeclared": "undetermined: the runtime writes it when the handler's declared verbs omit create, and who declares them differs by handler: for a rest-dynamic-controller handler the verbs come from the RestDefinition (spec: a definition edit declares the verb), for a compiled handler from the controller's own code (outside: only a new controller version clears it); the reason is the same in both shapes."
+  }
 }

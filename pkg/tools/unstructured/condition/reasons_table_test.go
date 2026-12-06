@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"encoding/json"
+	"path/filepath"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -44,6 +45,7 @@ type reasonRow struct {
 
 type tableDoc struct {
 	SchemaVersion int
+	Undetermined  map[string]string
 	Writer        string
 	Fields        map[string][]string
 	Rows          []reasonRow
@@ -124,6 +126,11 @@ func parseTable(raw []byte) (tableDoc, []string) {
 			errs = append(errs, "_fields must be an object of string lists")
 		}
 	}
+	if v, ok := top["_undetermined"]; ok {
+		if json.Unmarshal(v, &d.Undetermined) != nil {
+			errs = append(errs, "_undetermined must be an object of strings keyed Type/reason")
+		}
+	}
 	if v, ok := top["reasons"]; ok {
 		dec := json.NewDecoder(bytes.NewReader(v))
 		dec.DisallowUnknownFields()
@@ -183,13 +190,68 @@ func checkFields(f map[string][]string) []string {
 	return errs
 }
 
+// writtenConstructors is the set of constructor names that non-test code under pkg/ (outside the
+// condition package itself) references as condition.<Name>, whether called or passed as a value. A
+// row asserts "this runtime constructs this condition"; a constructor exported only for handlers
+// (Available, Unavailable, ZeroEvidence) is not written by the runtime and has no row.
+func writtenConstructors(t *testing.T) map[string]bool {
+	t.Helper()
+	written := map[string]bool{}
+	conditionDir, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := 0
+	err = filepath.Walk("../../../../pkg", func(path string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if fi.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		if abs, _ := filepath.Abs(filepath.Dir(path)); abs == conditionDir {
+			return nil
+		}
+		f, perr := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if perr != nil {
+			return perr
+		}
+		files++
+		ast.Inspect(f, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "condition" {
+					if _, isCtor := constructorTable[sel.Sel.Name]; isCtor {
+						written[sel.Sel.Name] = true
+					}
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files < 10 || !written["Creating"] {
+		t.Fatalf("scanned %d runtime files and saw Creating written=%v: the scan is not seeing the runtime's passes", files, written["Creating"])
+	}
+	return written
+}
+
 // checkRows is the whole rule set over the JSON, so the mutant tests can feed it altered tables.
-func checkRows(d tableDoc) []string {
+// written is the set of constructor names the runtime's own non-test code references.
+func checkRows(d tableDoc, written map[string]bool) []string {
 	errs := checkFields(d.Fields)
-	emitted := map[key]bool{}
-	for _, f := range constructorTable {
+	emitted := map[key]bool{}    // by a constructor the runtime writes
+	exported := map[key]string{} // by a constructor only handlers call
+	for name, f := range constructorTable {
 		if c := f(); c.Type == "Ready" {
-			emitted[key{c.Type, string(c.Status), c.Reason}] = true
+			k := key{c.Type, string(c.Status), c.Reason}
+			if written[name] {
+				emitted[k] = true
+			} else {
+				exported[k] = name
+			}
 		}
 	}
 	seen := map[key]bool{}
@@ -199,7 +261,9 @@ func checkRows(d tableDoc) []string {
 			errs = append(errs, "duplicate row "+k.String())
 		}
 		seen[k] = true
-		if !emitted[k] {
+		if name, ok := exported[k]; ok && !emitted[k] {
+			errs = append(errs, "row "+k.String()+" is for condition."+name+", which no non-test runtime code writes: a row asserts this runtime constructs the condition, so a handler's write belongs in the handler's own file")
+		} else if !emitted[k] {
 			msg := "row " + k.String() + " is not emitted by any constructor in this package"
 			for e := range emitted {
 				if e.reason == r.Reason {
@@ -219,7 +283,7 @@ func checkRows(d tableDoc) []string {
 		}
 		if r.ClearsBy != "" {
 			switch r.ClearsBy {
-			case "controller", "outside", "spec", "deliberate":
+			case "controller", "outside", "spec", "metadata", "deliberate", "undetermined":
 			default:
 				errs = append(errs, "row "+k.String()+": clearsBy "+r.ClearsBy+" is not in the enum")
 			}
@@ -227,10 +291,30 @@ func checkRows(d tableDoc) []string {
 		if r.Type != "Ready" {
 			errs = append(errs, "row "+k.String()+": registry v1 holds Ready rows only; Synced rows belong in docs/ready-reasons.md")
 		}
+		// BOTH DIRECTIONS: undetermined <=> named in _undetermined (Type/reason).
+		_, listed := d.Undetermined[r.Type+"/"+r.Reason]
+		if r.ClearsBy == "undetermined" && !listed {
+			errs = append(errs, "row "+k.String()+": clearsBy undetermined but not named in _undetermined")
+		}
+		if r.ClearsBy != "undetermined" && listed {
+			errs = append(errs, "row "+k.String()+": named in _undetermined but clearsBy is "+r.ClearsBy)
+		}
+	}
+	rowNames := map[string]bool{}
+	for _, r := range d.Rows {
+		rowNames[r.Type+"/"+r.Reason] = true
+	}
+	for name, why := range d.Undetermined {
+		if !rowNames[name] {
+			errs = append(errs, "_undetermined names "+name+", which is not a row")
+		}
+		if !strings.HasPrefix(why, "undetermined: ") {
+			errs = append(errs, "_undetermined["+name+"] must start with \"undetermined: \"")
+		}
 	}
 	for k := range emitted {
 		if !seen[k] {
-			errs = append(errs, "constructor emits "+k.String()+" but docs/ready-reasons.json has no row for it")
+			errs = append(errs, "the runtime writes "+k.String()+" but docs/ready-reasons.json has no row for it")
 		}
 	}
 	sort.Strings(errs)
@@ -327,7 +411,7 @@ func checkDoc(d tableDoc, md string) []string {
 }
 
 func TestReadyReasonsTableMatchesConstructors(t *testing.T) {
-	if errs := checkRows(loadDoc(t)); len(errs) > 0 {
+	if errs := checkRows(loadDoc(t), writtenConstructors(t)); len(errs) > 0 {
 		t.Fatalf("docs/ready-reasons.json is out of step with pkg/tools/unstructured/condition:\n  %s", strings.Join(errs, "\n  "))
 	}
 }
@@ -407,7 +491,8 @@ func TestReadyReasonsChecksFireOnMutants(t *testing.T) {
 	}
 	md := string(mdRaw)
 	base, perrs := parseTable(raw)
-	if errs := append(perrs, append(checkRows(base), checkDoc(base, md)...)...); len(errs) > 0 {
+	written := writtenConstructors(t)
+	if errs := append(perrs, append(checkRows(base, written), checkDoc(base, md)...)...); len(errs) > 0 {
 		t.Fatalf("baseline must be clean: %v", errs)
 	}
 	find := func(rows []reasonRow, reason, typ string) int {
@@ -422,6 +507,10 @@ func TestReadyReasonsChecksFireOnMutants(t *testing.T) {
 	clone := func() tableDoc {
 		d := base
 		d.Rows = append([]reasonRow(nil), base.Rows...)
+		d.Undetermined = map[string]string{}
+		for k, v := range base.Undetermined {
+			d.Undetermined[k] = v
+		}
 		d.Fields = map[string][]string{}
 		for k, v := range base.Fields {
 			d.Fields[k] = append([]string(nil), v...)
@@ -441,6 +530,15 @@ func TestReadyReasonsChecksFireOnMutants(t *testing.T) {
 			// ReconcilePaused is legitimately two rows (True and Unknown); the SAME triple twice is not.
 			d.Rows = append(d.Rows, d.Rows[find(d.Rows, "ReconcilePaused", "Ready")])
 		}, "duplicate row Ready/True/ReconcilePaused"},
+		{"row for a constructor the runtime never writes (Unavailable)", func(d *tableDoc) {
+			d.Rows = append(d.Rows, reasonRow{Type: "Ready", Status: "False", Reason: "Unavailable", Writer: tableWriter, ClearsBy: "controller"})
+		}, "which no non-test runtime code writes"},
+		{"row for a constructor the runtime never writes (ZeroEvidence)", func(d *tableDoc) {
+			d.Rows = append(d.Rows, reasonRow{Type: "Ready", Status: "Unknown", Reason: "ZeroEvidence", Writer: tableWriter, ClearsBy: "deliberate"})
+		}, "which no non-test runtime code writes"},
+		{"undetermined row not listed", func(d *tableDoc) { delete(d.Undetermined, "Ready/CreateNotDeclared") }, "not named in _undetermined"},
+		{"listed in _undetermined but not undetermined", func(d *tableDoc) { d.Rows[find(d.Rows, "CreateNotDeclared", "Ready")].ClearsBy = "outside" }, "named in _undetermined but clearsBy is outside"},
+		{"_undetermined names a ghost", func(d *tableDoc) { d.Undetermined["Ready/Ghost"] = "undetermined: x" }, "which is not a row"},
 		{"bogus row added", func(d *tableDoc) {
 			d.Rows = append(d.Rows, reasonRow{Type: "Ready", Status: "False", Reason: "Bogus", Writer: tableWriter, ClearsBy: "outside"})
 		}, "not emitted by any constructor"},
@@ -460,8 +558,8 @@ func TestReadyReasonsChecksFireOnMutants(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d := clone()
 			c.mutate(&d)
-			if !strings.Contains(strings.Join(checkRows(d), "\n"), c.want) {
-				t.Fatalf("mutant %q not caught (want %q), got %v", c.name, c.want, checkRows(d))
+			if !strings.Contains(strings.Join(checkRows(d, written), "\n"), c.want) {
+				t.Fatalf("mutant %q not caught (want %q), got %v", c.name, c.want, checkRows(d, written))
 			}
 		})
 	}
