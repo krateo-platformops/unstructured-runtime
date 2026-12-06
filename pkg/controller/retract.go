@@ -82,7 +82,7 @@ func retractRuntimeReady(el *unstructured.Unstructured) (bool, error) {
 		conds = append(conds, condition.SyncedNotObserved(
 			"reconciliation is no longer paused and this pass has not recorded its outcome yet"))
 	}
-	if err := unstructuredtools.SetConditions(el, conds...); err != nil {
+	if err := setConditions(el, conds...); err != nil {
 		return false, err
 	}
 	return true, nil
