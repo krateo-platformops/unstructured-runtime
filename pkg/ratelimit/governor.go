@@ -177,6 +177,18 @@ type Starter interface {
 	Start(ctx context.Context) error
 }
 
+// LocalCauser is implemented by a governor whose local capacity can be untrustworthy: a saturation
+// governor (NewWithSaturation) whose sampler is not running. LocalCause returns the cause, or "" when
+// there is none. A consumer surfaces a non-empty cause where operators look (a status condition, a
+// metric attribute), as the governor's own Warn logs do in the logs; the gate itself keeps enforcing
+// the last capacity. A governor without saturation implements it and always returns "". Both
+// constructors return a Governor that satisfies it, so assert on the interface:
+//
+//	if lc, ok := g.(ratelimit.LocalCauser); ok { cause := lc.LocalCause() }
+type LocalCauser interface {
+	LocalCause() string
+}
+
 // causeSamplerNotStarted is the LocalCause of a saturation governor whose sampler is not running:
 // never started, or every Start's ctx has ended. Local capacity is then frozen at whatever the last
 // sample published (1 before the first), which no longer follows CPU pressure. It is a wiring

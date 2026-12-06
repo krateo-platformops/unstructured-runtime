@@ -12,6 +12,7 @@ timestamp: 2026-08-07T00:00:00Z
 Curated history (newest first); release notes stay on the git tags.
 
 - **2026-12-06 — a saturation governor whose sampler is not running says so (#179)**: `LocalCause()`
+  (exported interface `ratelimit.LocalCauser`, implemented by both constructors' Governor; a consumer surfaces it)
   on the saturation governor returns `causeSamplerNotStarted` while no sampler runs (never started, or
   the last `Start`'s ctx ended; a Shared governor only after its LAST starter leaves), and `""`
   otherwise or without saturation. The gate keeps enforcing the frozen capacity (no throughput

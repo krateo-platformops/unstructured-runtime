@@ -163,3 +163,26 @@ func TestSamplerNotStartedGateStillEnforcesAndWarnsOnce(t *testing.T) {
 		t.Errorf("%d warnings for one not-running episode, want 1", n)
 	}
 }
+
+// The cause is reachable from outside the package through the exported interface, on the Governor
+// that both constructors return. Without saturation it is always empty.
+func TestLocalCauserIsImplementedByBothConstructors(t *testing.T) {
+	sat, err := NewWithSaturation(Options{Ceiling: 4}, SaturationOptions{Enabled: true, CgroupDir: fixture("healthy"), SamplePeriod: time.Hour}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc, ok := sat.(LocalCauser)
+	if !ok {
+		t.Fatal("the Governor from NewWithSaturation does not implement LocalCauser")
+	}
+	if got := lc.LocalCause(); got != causeSamplerNotStarted {
+		t.Errorf("saturation governor before Start: LocalCause = %q, want the cause", got)
+	}
+	plain, ok := New(Options{Ceiling: 4}).(LocalCauser)
+	if !ok {
+		t.Fatal("the Governor from New does not implement LocalCauser")
+	}
+	if got := plain.LocalCause(); got != "" {
+		t.Errorf("New: LocalCause = %q, want none", got)
+	}
+}
