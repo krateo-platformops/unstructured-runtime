@@ -14,12 +14,6 @@
   },
   "reasons": [
     {
-      "reason": "Available",
-      "type": "Ready",
-      "status": "True",
-      "writer": "unstructured-runtime"
-    },
-    {
       "reason": "ReconcilePaused",
       "type": "Ready",
       "status": "True",
@@ -36,7 +30,7 @@
       "type": "Ready",
       "status": "False",
       "writer": "unstructured-runtime",
-      "clearsBy": "outside"
+      "clearsBy": "undetermined"
     },
     {
       "reason": "CreateOutcomeUnanswerable",
@@ -64,7 +58,7 @@
       "type": "Ready",
       "status": "False",
       "writer": "unstructured-runtime",
-      "clearsBy": "outside"
+      "clearsBy": "metadata"
     },
     {
       "reason": "Creating",
@@ -88,13 +82,6 @@
       "clearsBy": "outside"
     },
     {
-      "reason": "Unavailable",
-      "type": "Ready",
-      "status": "False",
-      "writer": "unstructured-runtime",
-      "clearsBy": "controller"
-    },
-    {
       "reason": "ObserveFailed",
       "type": "Ready",
       "status": "Unknown",
@@ -114,13 +101,15 @@
       "status": "Unknown",
       "writer": "unstructured-runtime",
       "clearsBy": "deliberate"
-    },
-    {
-      "reason": "ZeroEvidence",
-      "type": "Ready",
-      "status": "Unknown",
-      "writer": "unstructured-runtime",
-      "clearsBy": "deliberate"
     }
-  ]
+  ],
+  "_undetermined": {
+    "Ready/CreateNotDeclared": {
+      "routes": [
+        "outside",
+        "spec"
+      ],
+      "why": "spec for handlers whose verbs come from a defining object (a RestDefinition for rest-dynamic-controller); outside for compiled handlers, where only a new controller version declares the verb"
+    }
+  }
 }
