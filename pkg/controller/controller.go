@@ -455,7 +455,7 @@ type Controller struct {
 	queue         priorityqueue.PriorityQueue[any]
 	items         *sync.Map
 	// ownMarkers holds the external-create-* marker values this runtime is about to write, keyed by
-	// namespace/name/key. See noteOwnMarkers and the UpdateFunc.
+	// object ID (ownObjectID: the UID, namespace/name when there is none) and key. See noteOwnMarker and the UpdateFunc.
 	ownMarkers        *sync.Map
 	informer          cache.Controller
 	recorder          event.Recorder
@@ -836,26 +836,10 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 			DeleteFunc: func(obj interface{}) {
 				log := opts.Logger
 
-				// Attempt to cast the object to *unstructured.Unstructured
-				el, ok := obj.(*unstructured.Unstructured)
+				el, ok := deletedObject(obj, ownMarkers, log)
 				if !ok {
-					// If the cast fails, check if it's a Tombstone (DeletedFinalStateUnknown)
-					tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
-					if !ok {
-						log.Warn("Failed to recover object from DeleteFunc: unknown type")
-						return
-					}
-					// Recover the last known state of the object from the tombstone
-					el, ok = tombstone.Obj.(*unstructured.Unstructured)
-					if !ok {
-						log.Warn("Tombstone does not contain an unstructured object")
-						return
-					}
+					return
 				}
-
-				// The object is gone from the informer, deleted or not (tombstones included): its marker
-				// records go with it, so churn cannot grow the map without bound.
-				forgetOwnMarkers(ownMarkers, el)
 
 				if el.GetDeletionTimestamp() == nil {
 					log.WithValues(

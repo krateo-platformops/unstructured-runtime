@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"github.com/krateo-platformops/unstructured-runtime/pkg/logging"
+	"k8s.io/client-go/tools/cache"
 	"strings"
 	"sync"
 
@@ -69,4 +71,28 @@ func (c *Controller) noteOwnMarker(el *unstructured.Unstructured, key string) {
 	if v, ok := el.GetAnnotations()[key]; ok {
 		c.ownMarkers.Store(markerKey(el, key), v)
 	}
+}
+
+// deletedObject is the informer DeleteFunc's first step: it recovers the object from what the informer
+// delivered (the object itself, or a DeletedFinalStateUnknown tombstone holding its last known state)
+// and drops the object's own-marker records. The object is gone from the informer, deleted or not, so
+// its records go with it and churn cannot grow the map without bound. ok is false when nothing usable
+// was delivered.
+func deletedObject(obj interface{}, ownMarkers *sync.Map, log logging.Logger) (el *unstructured.Unstructured, ok bool) {
+	if el, ok = obj.(*unstructured.Unstructured); ok {
+		forgetOwnMarkers(ownMarkers, el)
+		return el, true
+	}
+	tombstone, isTombstone := obj.(cache.DeletedFinalStateUnknown)
+	if !isTombstone {
+		log.Warn("Failed to recover object from DeleteFunc: unknown type")
+		return nil, false
+	}
+	el, ok = tombstone.Obj.(*unstructured.Unstructured)
+	if !ok {
+		log.Warn("Tombstone does not contain an unstructured object")
+		return nil, false
+	}
+	forgetOwnMarkers(ownMarkers, el)
+	return el, true
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/krateo-platformops/unstructured-runtime/pkg/controller/event"
 	ctrlevent "github.com/krateo-platformops/unstructured-runtime/pkg/controller/event"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/controller/objectref"
+	"github.com/krateo-platformops/unstructured-runtime/pkg/logging"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/meta"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
@@ -25,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 )
 
@@ -178,5 +180,38 @@ func TestOwnMarkers_KeyedByUIDAndPrunedPerObject(t *testing.T) {
 	forgetOwnMarkers(c.ownMarkers, a)
 	require.Equal(t, 1, ownMarkerEntries(c))
 	c.forgetOwnMarker(b, meta.AnnotationKeyExternalCreatePending)
+	require.Equal(t, 0, ownMarkerEntries(c))
+}
+
+// A tombstone (DeletedFinalStateUnknown) carries the object's last known state: DeleteFunc's recovery
+// prunes its records too, and an unusable payload prunes nothing and reports not ok.
+func TestOwnMarkers_TombstoneDeleteIsPruned(t *testing.T) {
+	c := &Controller{ownMarkers: &sync.Map{}}
+	o := createTestUnstructured("tomb", "ns")
+	o.SetUID(types.UID("uid-tomb"))
+	meta.SetExternalCreatePending(o, time.Now())
+	c.noteOwnMarker(o, meta.AnnotationKeyExternalCreatePending)
+	other := createTestUnstructured("other", "ns")
+	other.SetUID(types.UID("uid-other"))
+	meta.SetExternalCreatePending(other, time.Now())
+	c.noteOwnMarker(other, meta.AnnotationKeyExternalCreatePending)
+	require.Equal(t, 2, ownMarkerEntries(c), "premise")
+
+	got, ok := deletedObject(cache.DeletedFinalStateUnknown{Key: "ns/tomb", Obj: o}, c.ownMarkers, logging.NewNopLogger())
+	require.True(t, ok)
+	require.Equal(t, "tomb", got.GetName())
+	require.Equal(t, 1, ownMarkerEntries(c), "the tombstoned object's record is gone")
+	_, hit := c.ownMarkers.Load(markerKey(other, meta.AnnotationKeyExternalCreatePending))
+	require.True(t, hit, "control: another object's record stays")
+
+	_, ok = deletedObject(cache.DeletedFinalStateUnknown{Key: "ns/x", Obj: "not an object"}, c.ownMarkers, logging.NewNopLogger())
+	require.False(t, ok)
+	_, ok = deletedObject(42, c.ownMarkers, logging.NewNopLogger())
+	require.False(t, ok)
+	require.Equal(t, 1, ownMarkerEntries(c))
+
+	// The plain-object branch prunes as well.
+	_, ok = deletedObject(other, c.ownMarkers, logging.NewNopLogger())
+	require.True(t, ok)
 	require.Equal(t, 0, ownMarkerEntries(c))
 }
