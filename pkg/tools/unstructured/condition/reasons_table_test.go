@@ -43,9 +43,15 @@ type reasonRow struct {
 	ClearsBy string `json:"clearsBy,omitempty"`
 }
 
+// undeterminedEntry is the exact value shape of an _undetermined key: routes and why, nothing else.
+type undeterminedEntry struct {
+	Routes []string `json:"routes"`
+	Why    string   `json:"why"`
+}
+
 type tableDoc struct {
 	SchemaVersion int
-	Undetermined  map[string]string
+	Undetermined  map[string]undeterminedEntry
 	Writer        string
 	Fields        map[string][]string
 	Rows          []reasonRow
@@ -127,8 +133,10 @@ func parseTable(raw []byte) (tableDoc, []string) {
 		}
 	}
 	if v, ok := top["_undetermined"]; ok {
-		if json.Unmarshal(v, &d.Undetermined) != nil {
-			errs = append(errs, "_undetermined must be an object of strings keyed Type/reason")
+		dec := json.NewDecoder(bytes.NewReader(v))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&d.Undetermined); err != nil {
+			errs = append(errs, "_undetermined must be an object keyed Type/reason whose values are exactly {routes, why}: "+err.Error())
 		}
 	}
 	if v, ok := top["reasons"]; ok {
@@ -186,6 +194,33 @@ func checkFields(f map[string][]string) []string {
 		if k != "derived" && k != "asserted" {
 			errs = append(errs, "_fields."+k+" is not derived or asserted")
 		}
+	}
+	return errs
+}
+
+// checkUndeterminedEntry: routes has at least two DISTINCT values from the route vocabulary, sorted;
+// why is non-empty.
+func checkUndeterminedEntry(name string, e undeterminedEntry) []string {
+	var errs []string
+	vocab := map[string]bool{"controller": true, "spec": true, "metadata": true, "outside": true}
+	seen := map[string]bool{}
+	for _, r := range e.Routes {
+		if !vocab[r] {
+			errs = append(errs, "_undetermined["+name+"].routes: "+r+" is not in controller|spec|metadata|outside")
+		}
+		if seen[r] {
+			errs = append(errs, "_undetermined["+name+"].routes: "+r+" is duplicated")
+		}
+		seen[r] = true
+	}
+	if len(seen) < 2 {
+		errs = append(errs, "_undetermined["+name+"].routes needs at least 2 distinct routes")
+	}
+	if !sort.StringsAreSorted(e.Routes) {
+		errs = append(errs, "_undetermined["+name+"].routes must be sorted")
+	}
+	if strings.TrimSpace(e.Why) == "" {
+		errs = append(errs, "_undetermined["+name+"].why must be non-empty")
 	}
 	return errs
 }
@@ -308,9 +343,7 @@ func checkRows(d tableDoc, written map[string]bool) []string {
 		if !rowNames[name] {
 			errs = append(errs, "_undetermined names "+name+", which is not a row")
 		}
-		if !strings.HasPrefix(why, "undetermined: ") {
-			errs = append(errs, "_undetermined["+name+"] must start with \"undetermined: \"")
-		}
+		errs = append(errs, checkUndeterminedEntry(name, why)...)
 	}
 	for k := range emitted {
 		if !seen[k] {
@@ -507,8 +540,9 @@ func TestReadyReasonsChecksFireOnMutants(t *testing.T) {
 	clone := func() tableDoc {
 		d := base
 		d.Rows = append([]reasonRow(nil), base.Rows...)
-		d.Undetermined = map[string]string{}
+		d.Undetermined = map[string]undeterminedEntry{}
 		for k, v := range base.Undetermined {
+			v.Routes = append([]string(nil), v.Routes...)
 			d.Undetermined[k] = v
 		}
 		d.Fields = map[string][]string{}
@@ -538,7 +572,24 @@ func TestReadyReasonsChecksFireOnMutants(t *testing.T) {
 		}, "which no non-test runtime code writes"},
 		{"undetermined row not listed", func(d *tableDoc) { delete(d.Undetermined, "Ready/CreateNotDeclared") }, "not named in _undetermined"},
 		{"listed in _undetermined but not undetermined", func(d *tableDoc) { d.Rows[find(d.Rows, "CreateNotDeclared", "Ready")].ClearsBy = "outside" }, "named in _undetermined but clearsBy is outside"},
-		{"_undetermined names a ghost", func(d *tableDoc) { d.Undetermined["Ready/Ghost"] = "undetermined: x" }, "which is not a row"},
+		{"_undetermined names a ghost", func(d *tableDoc) {
+			d.Undetermined["Ready/Ghost"] = undeterminedEntry{Routes: []string{"outside", "spec"}, Why: "x"}
+		}, "which is not a row"},
+		{"_undetermined routes unsorted", func(d *tableDoc) {
+			d.Undetermined["Ready/CreateNotDeclared"] = undeterminedEntry{Routes: []string{"spec", "outside"}, Why: "w"}
+		}, "routes must be sorted"},
+		{"_undetermined single route", func(d *tableDoc) {
+			d.Undetermined["Ready/CreateNotDeclared"] = undeterminedEntry{Routes: []string{"spec"}, Why: "w"}
+		}, "needs at least 2 distinct routes"},
+		{"_undetermined duplicated route", func(d *tableDoc) {
+			d.Undetermined["Ready/CreateNotDeclared"] = undeterminedEntry{Routes: []string{"outside", "outside"}, Why: "w"}
+		}, "is duplicated"},
+		{"_undetermined route outside the vocabulary", func(d *tableDoc) {
+			d.Undetermined["Ready/CreateNotDeclared"] = undeterminedEntry{Routes: []string{"deliberate", "outside"}, Why: "w"}
+		}, "is not in controller|spec|metadata|outside"},
+		{"_undetermined empty why", func(d *tableDoc) {
+			d.Undetermined["Ready/CreateNotDeclared"] = undeterminedEntry{Routes: []string{"outside", "spec"}, Why: " "}
+		}, "why must be non-empty"},
 		{"bogus row added", func(d *tableDoc) {
 			d.Rows = append(d.Rows, reasonRow{Type: "Ready", Status: "False", Reason: "Bogus", Writer: tableWriter, ClearsBy: "outside"})
 		}, "not emitted by any constructor"},
@@ -578,6 +629,14 @@ func TestReadyReasonsChecksFireOnMutants(t *testing.T) {
 		{"underscore top-level key allowed", func(s string) string {
 			return strings.Replace(s, `"schemaVersion": 1,`, `"schemaVersion": 1, "_note": 1,`, 1)
 		}, ""},
+		{"_undetermined extra key", func(s string) string {
+			return strings.Replace(s, `"routes": [`, `"extra": 1, "routes": [`, 1)
+		}, "unknown field"},
+		{"_undetermined old sentence form", func(s string) string {
+			i := strings.Index(s, `"Ready/CreateNotDeclared": {`)
+			j := strings.Index(s[i:], "}")
+			return s[:i] + `"Ready/CreateNotDeclared": "undetermined: x"` + s[i+j+1:]
+		}, "exactly {routes, why}"},
 		{"missing _fields", func(s string) string { return strings.Replace(s, `"_fields"`, `"_other"`, 1) }, "missing top-level key _fields"},
 		{"wrong top-level writer", func(s string) string {
 			return strings.Replace(s, `"writer": "unstructured-runtime",`, `"writer": "x",`, 1)

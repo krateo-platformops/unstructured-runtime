@@ -104,6 +104,12 @@
     }
   ],
   "_undetermined": {
-    "Ready/CreateNotDeclared": "undetermined: the runtime writes it when the handler's declared verbs omit create, and who declares them differs by handler: for a rest-dynamic-controller handler the verbs come from the RestDefinition (spec: a definition edit declares the verb), for a compiled handler from the controller's own code (outside: only a new controller version clears it); the reason is the same in both shapes."
+    "Ready/CreateNotDeclared": {
+      "routes": [
+        "outside",
+        "spec"
+      ],
+      "why": "spec for handlers whose verbs come from a defining object (a RestDefinition for rest-dynamic-controller); outside for compiled handlers, where only a new controller version declares the verb"
+    }
   }
 }

@@ -318,7 +318,7 @@ registry of Krateo condition reasons that plumbing assembles. Each row carries e
   - `spec`: needs a change to this object's spec, or the spec of one it is defined by;
   - `metadata`: needs a change to the object's annotations or labels (does not bump `metadata.generation`);
   - `deliberate`: an indefinite state the owner chose and declared (never "we gave up");
-  - `undetermined`: the writing code does not settle it; the row is named in the JSON's top-level `_undetermined` (`Type/reason` to a sentence starting `undetermined: `).
+  - `undetermined`: the writing code does not settle it; the row is named in the JSON's top-level `_undetermined` (`Type/reason` to exactly `{"routes": [...], "why": "..."}`: at least 2 distinct sorted routes from controller, spec, metadata, outside, and a non-empty why).
 - `why` (in the md table) on every not-True row: the code path, and whether a retry alone ever succeeds.
 
 `pkg/tools/unstructured/condition/reasons_table_test.go` calls every constructor and fails when a

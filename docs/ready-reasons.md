@@ -17,7 +17,7 @@ must change; bumps metadata.generation), `metadata` (the object's annotations or
 change; does not bump metadata.generation), `outside` (a change outside Krateo objects:
 credentials, remote state, a new controller version), `deliberate` (an indefinite state the owner
 chose and declared), `undetermined` (the writing code does not settle it; the row is named in the
-JSON's top-level `_undetermined` with its possible routes, in both directions).
+JSON's top-level `_undetermined` as `{"routes": [...sorted, at least 2 distinct of controller, spec, metadata, outside], "why": "..."}`, in both directions).
 
 Provenance (also in the JSON's `_fields`): `type`, `status`, `reason` and `writer` are
 test-checked, because `reasons_table_test.go` calls every constructor and compares what it returns;
