@@ -688,6 +688,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			ObservedGeneration:        pausedStamp,
 			ObservedAnnotationsDigest: judgedDigest(el),
 			WritesReady:               true,
+			ConditionTypes:            readySyncedTypes, // ReconcilePaused's Synced and the pause's Ready
 		}
 		el, err := tools.PatchStatusConditions(ctx, el, pauseOpts)
 		if err != nil {
@@ -727,8 +728,9 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			lg.Error(serr, "Cannot set condition")
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, serr))
 		} else if _, perr := c.patchStatus(ctx, el, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
+			Pluralizer:     c.pluralizer,
+			DynamicClient:  c.dynamicClient,
+			ConditionTypes: syncedTypes,
 		}); perr != nil {
 			lg.Error(perr, "Cannot update status")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, perr))
@@ -950,9 +952,10 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 					return cerr
 				}
 				if _, perr := c.patchStatus(ctx, el, tools.UpdateOptions{
-					Pluralizer:    c.pluralizer,
-					DynamicClient: c.dynamicClient,
-					WritesReady:   true,
+					Pluralizer:     c.pluralizer,
+					DynamicClient:  c.dynamicClient,
+					ConditionTypes: readySyncedTypes,
+					WritesReady:    true,
 				}); perr != nil {
 					lg.Error(perr, "Cannot update status")
 					c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, perr))
@@ -996,9 +999,10 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 					return cerr
 				}
 				if _, perr := c.patchStatus(ctx, el, tools.UpdateOptions{
-					Pluralizer:    c.pluralizer,
-					DynamicClient: c.dynamicClient,
-					WritesReady:   true,
+					Pluralizer:     c.pluralizer,
+					DynamicClient:  c.dynamicClient,
+					ConditionTypes: readySyncedTypes,
+					WritesReady:    true,
 				}); perr != nil {
 					lg.Error(perr, "Cannot update status")
 					c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, perr))
@@ -1030,9 +1034,10 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			}
 
 			el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
-				Pluralizer:    c.pluralizer,
-				DynamicClient: c.dynamicClient,
-				WritesReady:   true,
+				Pluralizer:     c.pluralizer,
+				DynamicClient:  c.dynamicClient,
+				ConditionTypes: readySyncedTypes,
+				WritesReady:    true,
 			})
 			if err != nil {
 				lg.Error(err, "Cannot update status")
@@ -1324,8 +1329,9 @@ func (c *Controller) deferPass(ctx context.Context, el *unstructured.Unstructure
 		return err
 	}
 	el, err := c.patchStatus(ctx, el, tools.UpdateOptions{
-		Pluralizer:    c.pluralizer,
-		DynamicClient: c.dynamicClient,
+		Pluralizer:     c.pluralizer,
+		DynamicClient:  c.dynamicClient,
+		ConditionTypes: syncedTypes,
 	})
 	if err != nil {
 		log.Error(err, "Cannot record the deferral on status")
@@ -1531,9 +1537,10 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		}
 
 		e, err = c.patchStatus(ctx, e, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
-			WritesReady:   readyWritten,
+			Pluralizer:     c.pluralizer,
+			DynamicClient:  c.dynamicClient,
+			ConditionTypes: syncedAndReady(readyWritten),
+			WritesReady:    readyWritten,
 		})
 		if err != nil {
 			log.Error(err, "Cannot update status")
@@ -1636,6 +1643,7 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 			absentOpts.ObservedAnnotationsDigest = judged
 			absentOpts.WritesReady = true
 		}
+		absentOpts.ConditionTypes = typesOf(conds)
 		if err := setConditions(el, conds...); err != nil {
 			log.Error(err, "Cannot set condition")
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
@@ -1727,6 +1735,9 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 		// not the ones this verdict was decided with. A pass that writes no Ready (Synced only,
 		// updateWithheld) stamps nothing.
 		statusOpts := c.statusOptions(observation.ObservedGeneration, observation.ObservedAnnotationsDigest, observation.Conditions)
+		// This write sets the handler's conditions (statusOptions), the Synced default or the
+		// handler's, and the runtime's own Ready of the cases below (WritesReady).
+		statusOpts.ConditionTypes = appendTypes(statusOpts.ConditionTypes, condition.TypeSynced)
 		switch {
 		case createNotDeclared:
 			gen := el.GetGeneration()
@@ -1751,6 +1762,9 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 			log.Error(err, "Cannot set condition")
 			c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 			return err
+		}
+		if statusOpts.WritesReady {
+			statusOpts.ConditionTypes = appendTypes(statusOpts.ConditionTypes, condition.TypeReady)
 		}
 		el, err = c.patchStatus(ctx, el, statusOpts)
 		if err != nil {
@@ -1820,9 +1834,10 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 			return err
 		}
 		el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
-			WritesReady:   true,
+			Pluralizer:     c.pluralizer,
+			DynamicClient:  c.dynamicClient,
+			ConditionTypes: readySyncedTypes,
+			WritesReady:    true,
 		})
 		if err != nil {
 			log.Error(err, "Cannot update status")
@@ -1943,6 +1958,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		// the handler returned with it.
 		failedOpts := c.statusOptions(created.ObservedGeneration, "", created.Conditions)
 		failedOpts.WritesReady = true // the runtime's Creating (or the handler's Ready) is written on this path
+		failedOpts.ConditionTypes = appendTypes(failedOpts.ConditionTypes, condition.TypeReady, condition.TypeSynced)
 		el, err = c.patchStatus(ctx, el, failedOpts)
 		if err != nil {
 			log.Error(err, "Cannot update managed resource")
@@ -1987,9 +2003,10 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 			return err
 		}
 		el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
-			WritesReady:   true,
+			Pluralizer:     c.pluralizer,
+			DynamicClient:  c.dynamicClient,
+			ConditionTypes: readySyncedTypes,
+			WritesReady:    true,
 		})
 		if err != nil {
 			log.Error(err, "Cannot update status")
@@ -2011,7 +2028,7 @@ func (c *Controller) handleCreate(ctx context.Context, ref objectref.ObjectRef) 
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	el, err = c.patchStatus(ctx, el, c.statusOptions(created.ObservedGeneration, created.ObservedAnnotationsDigest, created.Conditions))
+	el, err = c.patchStatus(ctx, el, withSynced(c.statusOptions(created.ObservedGeneration, created.ObservedAnnotationsDigest, created.Conditions)))
 	if err != nil {
 		log.Error(err, "Cannot update status")
 		c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
@@ -2061,7 +2078,7 @@ func (c *Controller) createNotRequested(ctx context.Context, ref objectref.Objec
 		c.recordEvent(el, event.Warning(reasonCannotSetConditions, actionUpdateManagedResource, err))
 		return err
 	}
-	if el, err = c.patchStatus(ctx, el, c.statusOptions(created.ObservedGeneration, created.ObservedAnnotationsDigest, created.Conditions)); err != nil {
+	if el, err = c.patchStatus(ctx, el, withSynced(c.statusOptions(created.ObservedGeneration, created.ObservedAnnotationsDigest, created.Conditions))); err != nil {
 		log.Error(err, "Cannot update status")
 		c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionUpdateManagedResource, err))
 		return err
@@ -2120,8 +2137,9 @@ func (c *Controller) handleUpdate(ctx context.Context, ref objectref.ObjectRef) 
 		}
 
 		el, err = c.patchStatus(ctx, e, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
+			Pluralizer:     c.pluralizer,
+			DynamicClient:  c.dynamicClient,
+			ConditionTypes: syncedTypes,
 		})
 		if err != nil {
 			log.Error(err, "Cannot update status")
@@ -2145,8 +2163,9 @@ func (c *Controller) handleUpdate(ctx context.Context, ref objectref.ObjectRef) 
 		return err
 	}
 	el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
-		Pluralizer:    c.pluralizer,
-		DynamicClient: c.dynamicClient,
+		Pluralizer:     c.pluralizer,
+		DynamicClient:  c.dynamicClient,
+		ConditionTypes: syncedTypes,
 	})
 	if err != nil {
 		log.Error(err, "Cannot update status")
@@ -2208,9 +2227,10 @@ func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef) 
 			return err
 		}
 		el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
-			Pluralizer:    c.pluralizer,
-			DynamicClient: c.dynamicClient,
-			WritesReady:   true,
+			Pluralizer:     c.pluralizer,
+			DynamicClient:  c.dynamicClient,
+			ConditionTypes: readySyncedTypes,
+			WritesReady:    true,
 		})
 		if err != nil {
 			log.Error(err, "Cannot update status")
@@ -2233,9 +2253,10 @@ func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef) 
 		return err
 	}
 	el, err = c.patchStatus(ctx, el, tools.UpdateOptions{
-		Pluralizer:    c.pluralizer,
-		DynamicClient: c.dynamicClient,
-		WritesReady:   true,
+		Pluralizer:     c.pluralizer,
+		DynamicClient:  c.dynamicClient,
+		ConditionTypes: readySyncedTypes,
+		WritesReady:    true,
 	})
 	if err != nil {
 		log.Error(err, "Cannot update managed resource")
