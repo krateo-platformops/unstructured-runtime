@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 
 	"github.com/krateo-platformops/plumbing/managementpolicy"
@@ -90,6 +91,13 @@ func causeGone(ctx context.Context, el *unstructured.Unstructured, c metav1.Cond
 // reports whether it changed anything. Synced is replaced only here, with the Ready: the write that
 // retracts a paused Ready must not leave the paused Synced beside it.
 func retractRuntimeReady(ctx context.Context, el *unstructured.Unstructured) (bool, error) {
+	types, err := retractRuntimeReadyTypes(ctx, el)
+	return len(types) > 0, err
+}
+
+// retractRuntimeReadyTypes is retractRuntimeReady returning the condition types it set on el (none
+// when it changed nothing), which are the types the write that persists it must apply.
+func retractRuntimeReadyTypes(ctx context.Context, el *unstructured.Unstructured) ([]string, error) {
 	var stale *metav1.Condition
 	var syncedPaused bool
 	for _, have := range unstructuredtools.GetConditions(el) {
@@ -104,7 +112,7 @@ func retractRuntimeReady(ctx context.Context, el *unstructured.Unstructured) (bo
 		}
 	}
 	if stale == nil {
-		return false, nil
+		return nil, nil
 	}
 	conds := []metav1.Condition{condition.ReadyNotObserved(fmt.Sprintf(
 		"the runtime has no current verdict for this object: the previous runtime-owned state (%s) ended and nothing has judged it since", stale.Reason))}
@@ -113,9 +121,9 @@ func retractRuntimeReady(ctx context.Context, el *unstructured.Unstructured) (bo
 			"reconciliation is no longer paused and this pass has not recorded its outcome yet"))
 	}
 	if err := setConditions(el, conds...); err != nil {
-		return false, err
+		return nil, err
 	}
-	return true, nil
+	return typesOf(conds), nil
 }
 
 // passWrites records, for one pass, whether any status write was made.
@@ -138,10 +146,18 @@ func statusWritesFrom(ctx context.Context) *passWrites {
 // the pass wrote.
 func (c *Controller) patchStatus(ctx context.Context, el *unstructured.Unstructured, opts tools.UpdateOptions) (*unstructured.Unstructured, error) {
 	if !opts.WritesReady {
-		if changed, err := retractRuntimeReady(ctx, el); err == nil && changed {
+		if retracted, err := retractRuntimeReadyTypes(ctx, el); err == nil && len(retracted) > 0 {
 			opts.WritesReady = true
 			opts.ObservedAnnotationsDigest = ""
+			opts.ConditionTypes = appendTypes(opts.ConditionTypes, retracted...)
 		}
+	}
+	// EVERY RUNTIME STATUS WRITE NAMES THE TYPES IT SET (#174). `el` can predate a handler call of
+	// this pass, so the types it carries but this write did not set are stale and must not be sent;
+	// tools.PatchStatusConditions merges the named ones onto the stored array. A write that names
+	// none is a bug in the caller, and is refused rather than sent as "everything".
+	if len(opts.ConditionTypes) == 0 {
+		return el, fmt.Errorf("status write for %s/%s names no condition types: refusing to send the caller's whole status.conditions", el.GetNamespace(), el.GetName())
 	}
 	res, err := tools.PatchStatusConditions(ctx, el, opts)
 	if err == nil {
@@ -164,13 +180,54 @@ func (c *Controller) retractUnwritten(ctx context.Context, ref objectref.ObjectR
 	if err != nil {
 		return // gone, or unreadable: there is nothing to retract on an object we cannot read
 	}
-	changed, err := retractRuntimeReady(ctx, el)
-	if err != nil || !changed {
+	retracted, err := retractRuntimeReadyTypes(ctx, el)
+	if err != nil || len(retracted) == 0 {
 		return
 	}
 	_, _ = c.patchStatus(ctx, el, tools.UpdateOptions{
-		Pluralizer:    c.pluralizer,
-		DynamicClient: c.dynamicClient,
-		WritesReady:   true,
+		Pluralizer:     c.pluralizer,
+		DynamicClient:  c.dynamicClient,
+		WritesReady:    true,
+		ConditionTypes: retracted,
 	})
+}
+
+var (
+	readySyncedTypes = []string{condition.TypeReady, condition.TypeSynced}
+	syncedTypes      = []string{condition.TypeSynced}
+)
+
+// typesOf returns the distinct types of conds, in order.
+func typesOf(conds []metav1.Condition) []string {
+	var out []string
+	for _, c := range conds {
+		out = appendTypes(out, c.Type)
+	}
+	return out
+}
+
+// appendTypes returns have with each of more that it does not already hold. It never aliases have.
+func appendTypes(have []string, more ...string) []string {
+	out := append([]string(nil), have...)
+	for _, m := range more {
+		if !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// syncedAndReady is the types of a write that always sets Synced and sets Ready when ready.
+func syncedAndReady(ready bool) []string {
+	if ready {
+		return readySyncedTypes
+	}
+	return syncedTypes
+}
+
+// withSynced adds Synced to the types opts applies: the create-success writes set the handler's
+// conditions and, unless the handler gave one, the runtime's Synced.
+func withSynced(opts tools.UpdateOptions) tools.UpdateOptions {
+	opts.ConditionTypes = appendTypes(opts.ConditionTypes, condition.TypeSynced)
+	return opts
 }

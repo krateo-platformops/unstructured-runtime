@@ -23,8 +23,9 @@ import (
 // condition, for the same reason: it describes the Ready beside it.
 func (c *Controller) statusOptions(handlerGeneration int64, handlerDigest string, handlerConditions []metav1.Condition) tools.UpdateOptions {
 	opts := tools.UpdateOptions{
-		Pluralizer:    c.pluralizer,
-		DynamicClient: c.dynamicClient,
+		Pluralizer:     c.pluralizer,
+		DynamicClient:  c.dynamicClient,
+		ConditionTypes: typesOf(handlerConditions),
 	}
 	if hasConditionType(handlerConditions, condition.TypeReady) {
 		if handlerGeneration > 0 {
