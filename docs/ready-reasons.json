@@ -58,7 +58,7 @@
       "type": "Ready",
       "status": "False",
       "writer": "unstructured-runtime",
-      "clearsBy": "metadata"
+      "clearsBy": "undetermined"
     },
     {
       "reason": "Creating",
@@ -104,6 +104,13 @@
     }
   ],
   "_undetermined": {
+    "Ready/CreateWithheldByPolicy": {
+      "routes": [
+        "metadata",
+        "outside"
+      ],
+      "why": "metadata when the annotation is edited to allow create; outside when, under observe-only, the resource is created outside Krateo and then observed (the pass retracts the refusal because its cause, absent AND create withheld, is gone)"
+    },
     "Ready/CreateNotDeclared": {
       "routes": [
         "outside",

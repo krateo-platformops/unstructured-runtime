@@ -11,6 +11,13 @@ timestamp: 2026-08-07T00:00:00Z
 
 Curated history (newest first); release notes stay on the git tags.
 
+- **2026-12-07 — an observe-only CreateWithheldByPolicy retracts once the resource is observed (#182)**:
+  the cause is "absent AND create withheld", so `causeGone` (retract.go) now also holds when this pass's
+  Observe answered `ResourceExists=true`, recorded once on the pass record by `handleObserve`
+  (`recordObserved`) and passed to `causeGone` explicitly. The stored refusal retracts to
+  Unknown/NotObserved and the next verdict comes from the existing resource. The annotation-change
+  retraction is unchanged and no other refusal's `causeGone` changes. Registry: `Ready/CreateWithheldByPolicy`
+  clearsBy moves from `metadata` to `undetermined` [metadata, outside].
 - **2026-12-06 — a saturation governor whose sampler is not running says so (#179)**: `LocalCause()`
   (exported interface `ratelimit.LocalCauser`, implemented by both constructors' Governor; a consumer surfaces it)
   on the saturation governor returns `causeSamplerNotStarted` while no sampler runs (never started, or

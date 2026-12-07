@@ -1432,6 +1432,9 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 			c.scheduleRecheck(ref, observation.RecheckAfter)
 		}
 	}()
+	if actionErr == nil {
+		recordObserved(ctx, observation)
+	}
 	if c.metrics != nil {
 		c.metrics.RecordObserveDuration(ctx, time.Since(start))
 		if actionErr != nil && !isRequeueAfter(actionErr) {

@@ -69,9 +69,12 @@ func runtimeOwnedReady(c metav1.Condition) bool {
 //     or the handler gives no verb information, the pass has none (nil) and the cause is UNKNOWN:
 //     the Ready is left, because retracting a cause that still holds makes Ready flap
 //     terminal -> converging -> terminal with nothing changed.
-//   - CreateWithheldByPolicy: this pass's management decision, the one the pass itself uses
-//     (decisionFor), now permits create.
-func causeGone(ctx context.Context, el *unstructured.Unstructured, c metav1.Condition) bool {
+//   - CreateWithheldByPolicy: the cause is "absent AND create withheld" (worker.go createWithheld),
+//     so it is gone when this pass's management decision, the one the pass itself uses
+//     (decisionFor), now permits create, OR when this pass observed the resource as existing
+//     (observedExists, unstructured-runtime#182: a resource created outside Krateo and observed under
+//     an observe-only policy). A pass that did not observe (observedExists false) says nothing.
+func causeGone(ctx context.Context, el *unstructured.Unstructured, c metav1.Condition, observedExists bool) bool {
 	dec := decisionFor(ctx, el)
 	switch c.Reason {
 	case condition.ReasonReconcilePausedReady:
@@ -81,7 +84,7 @@ func causeGone(ctx context.Context, el *unstructured.Unstructured, c metav1.Cond
 	case managementpolicy.ReasonUpdateNotDeclared:
 		return dec.Declared != nil && dec.Why(managementpolicy.Update) != managementpolicy.NotDeclared
 	case managementpolicy.ReasonCreateWithheld:
-		return dec.May(managementpolicy.Create)
+		return dec.May(managementpolicy.Create) || observedExists
 	}
 	return false
 }
@@ -100,11 +103,13 @@ func retractRuntimeReady(ctx context.Context, el *unstructured.Unstructured) (bo
 func retractRuntimeReadyTypes(ctx context.Context, el *unstructured.Unstructured) ([]string, error) {
 	var stale *metav1.Condition
 	var syncedPaused bool
+	// What THIS pass's Observe answered, recorded by handleObserve on the pass record (#182).
+	observedExists := statusWritesFrom(ctx).observedExists()
 	for _, have := range unstructuredtools.GetConditions(el) {
 		have := have
 		switch {
 		case runtimeOwnedReady(have):
-			if causeGone(ctx, el, have) {
+			if causeGone(ctx, el, have, observedExists) {
 				stale = &have
 			}
 		case have.Type == condition.TypeSynced && have.Status == metav1.ConditionFalse && have.Reason == condition.ReasonReconcilePaused:
@@ -127,7 +132,22 @@ func retractRuntimeReadyTypes(ctx context.Context, el *unstructured.Unstructured
 }
 
 // passWrites records, for one pass, whether any status write was made.
-type passWrites struct{ wrote atomic.Bool }
+type passWrites struct {
+	wrote atomic.Bool
+	// exists is set once, by handleObserve, when this pass's Observe answered ResourceExists=true.
+	// It stays false for a pass that did not observe or observed the resource absent.
+	exists atomic.Bool
+}
+
+// observedExists reports whether this pass's Observe found the resource. Safe on a nil record.
+func (w *passWrites) observedExists() bool { return w != nil && w.exists.Load() }
+
+// recordObserved records, on the pass record in ctx, that this pass's Observe found the resource.
+func recordObserved(ctx context.Context, observation ExternalObservation) {
+	if w := statusWritesFrom(ctx); w != nil && observation.ResourceExists {
+		w.exists.Store(true)
+	}
+}
 
 type passStatusWritesKey struct{}
 
