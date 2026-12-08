@@ -260,6 +260,18 @@ func PatchStatusConditions(ctx context.Context, el *unstructured.Unstructured, o
 		if err != nil {
 			return el, fmt.Errorf("reading the stored status.conditions to merge onto: %w", err)
 		}
+		// THE GENERATION GUARD (#184). `mine` is a verdict about the generation `el` carries; it may be
+		// applied only onto an object still at that generation, and not onto one a newer pass has
+		// already stamped. Otherwise a Ready about N lands over a Ready about N+1 while
+		// observedGeneration stays N+1, and a reader that trusts Ready once observedGeneration ==
+		// generation reads a false verdict. It runs on EVERY attempt, the first included: a pass that
+		// read generation N and finds N+1 live at its very first write is the same hazard (the other
+		// pass may already have written its Ready), and refusing costs only one write, because the
+		// spec change that moved the generation has queued the pass that judges N+1. Nothing is
+		// written; the caller gets ErrStatusConflict and the next pass judges.
+		if reason := staleGenerationReason(el, live, opts); reason != "" {
+			return el, fmt.Errorf("%w: %s", ErrStatusConflict, reason)
+		}
 		merged := mergeConditionsByType(liveConds, mine)
 
 		status := map[string]any{"conditions": merged}
@@ -309,6 +321,28 @@ func PatchStatusConditions(ctx context.Context, el *unstructured.Unstructured, o
 		lastConflict = err
 	}
 	return el, fmt.Errorf("%w: %d attempts: %w", ErrStatusConflict, maxStatusConflictRetries+1, lastConflict)
+}
+
+// staleGenerationReason says why `mine`, computed for el, must not be written onto live ("" when it
+// may be). The generation a pass judged is el's metadata.generation: every caller hands in the
+// object it read (or re-read, for a fresh write target) for the verdict, and an explicit field would
+// default to zero at the callers that forget it, which would silently disable the guard. The stamp
+// bound is the larger of that generation and opts.ObservedGeneration: a stored stamp beyond it was
+// written by a newer judgement. A handler stamp BELOW the stored one (a stale handler value) is not
+// a reason to refuse: that write already lands without the stamp (it is never lowered).
+func staleGenerationReason(el, live *unstructured.Unstructured, opts UpdateOptions) string {
+	judged := el.GetGeneration()
+	if g := live.GetGeneration(); g != judged {
+		return fmt.Sprintf("the stored object is at generation %d, this write was judged for generation %d", g, judged)
+	}
+	bound := judged
+	if opts.ObservedGeneration > bound {
+		bound = opts.ObservedGeneration
+	}
+	if og := StatusObservedGeneration(live); og > bound {
+		return fmt.Sprintf("the stored status.observedGeneration %d is ahead of this write's generation %d", og, bound)
+	}
+	return ""
 }
 
 // selectConditionTypes returns the raw conditions of `conditions` whose type is in want, in their
