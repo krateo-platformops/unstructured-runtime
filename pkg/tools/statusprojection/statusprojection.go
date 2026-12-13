@@ -110,6 +110,39 @@ func (r Report) Unrefreshed(cr *unstructured.Unstructured) []string {
 	return out
 }
 
+// Failed returns the status paths (ForPath, as declared) for which at least one mapping ended
+// Failed in this pass: evaluating or writing its expression errored (e.g. `error("x")`, an
+// iterator over a missing key, a non-JSON-safe source). It answers "did an expression for this
+// path error this pass", which Unrefreshed cannot: that lists only paths holding a stale value,
+// so a mapping that fails on a field that never held a value is invisible there.
+//
+// A path is listed if ANY of its mappings Failed, independent of the other mappings for the
+// same path: one Failed and one Written in the same pass still lists the path, because an
+// expression the template author wrote did error and the Written sibling does not undo that
+// (Unrefreshed answers a different question, whether the path was refreshed, and there any
+// Written mapping suffices). A path may therefore be in both Failed and Unrefreshed, or in
+// Failed alone; each keeps a single meaning. NoOutput (jq `empty`) is "nothing to report", not
+// a failure, and is never listed. A mapping with an empty ForPath fails but has no path to
+// list, so it is excluded; the error ProjectReport returns still carries it.
+//
+// Sorted and de-duplicated, so the same pass gives the same list. Always non-nil (`[]string{}`
+// when nothing failed), so a caller writing it to status writes `[]` rather than omitting it.
+// It does not read cr, so unlike Unrefreshed it needs no argument.
+func (r Report) Failed() []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, res := range r.Results {
+		p := res.ForPath
+		if res.Outcome != Failed || p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // ProjectReport is Project, also reporting each mapping's Outcome. The error is the same joined
 // per-mapping error Project returns.
 func ProjectReport(ctx context.Context, cr *unstructured.Unstructured, resolved map[string]any, mappings []Mapping) (Report, error) {

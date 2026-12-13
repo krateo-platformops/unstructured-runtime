@@ -135,3 +135,83 @@ func TestProjectReportNilCR(t *testing.T) {
 		t.Fatalf("Unrefreshed(nil) = %v", u)
 	}
 }
+
+// Failed lists the paths whose mapping errored this pass, including the ones Unrefreshed cannot
+// see because the field never held a value (issue #188).
+func TestFailedListsTheForPathsWhoseMappingFailed(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     map[string]any
+		maps       []Mapping
+		want       []string
+		unrefresh  []string
+		wantErrors int
+	}{
+		{"error on a never-written path: listed, and invisible to Unrefreshed (the gap)",
+			map[string]any{},
+			[]Mapping{{ForPath: "url", Expression: `${ error("x") }`}},
+			[]string{"url"}, []string{}, 1},
+		{"error on a path holding an older value: listed in both",
+			map[string]any{"url": "OLD"},
+			[]Mapping{{ForPath: "url", Expression: `${ error("x") }`}},
+			[]string{"url"}, []string{"url"}, 1},
+		{"empty (NoOutput) is not a failure",
+			map[string]any{},
+			[]Mapping{{ForPath: "synced", Expression: "${ .api.bundle.synced // empty }"}},
+			[]string{}, []string{}, 0},
+		{"Written is not listed",
+			map[string]any{},
+			[]Mapping{{ForPath: "url", Expression: "${ .api.urlStage.url }"}},
+			[]string{}, []string{}, 0},
+		{"no mappings: non-nil empty",
+			map[string]any{},
+			nil,
+			[]string{}, []string{}, 0},
+		{"duplicates de-duplicated and output sorted",
+			map[string]any{},
+			[]Mapping{{ForPath: "b", Expression: `${ error("1") }`}, {ForPath: "a", Expression: `${ error("2") }`}, {ForPath: "b", Expression: `${ error("3") }`}},
+			[]string{"a", "b"}, []string{}, 3},
+		{"an empty forPath is excluded (the joined error still carries it)",
+			map[string]any{},
+			[]Mapping{{ForPath: "", Expression: "${ 1 }"}, {ForPath: "x", Expression: `${ error("x") }`}},
+			[]string{"x"}, []string{}, 2},
+		{"one mapping fails, another writes the same path: still listed, though not Unrefreshed",
+			map[string]any{"url": "OLD"},
+			[]Mapping{{ForPath: "url", Expression: `${ error("x") }`}, {ForPath: "url", Expression: "${ .api.urlStage.url }"}},
+			[]string{"url"}, []string{}, 1},
+		{"one mapping is empty, another fails the same path: listed",
+			map[string]any{},
+			[]Mapping{{ForPath: "url", Expression: "${ .api.bundle.url // empty }"}, {ForPath: "url", Expression: `${ error("x") }`}},
+			[]string{"url"}, []string{}, 1},
+		{"nested path listed by its declared path",
+			map[string]any{},
+			[]Mapping{{ForPath: "network.host", Expression: `${ error("x") }`}},
+			[]string{"network.host"}, []string{}, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cr := crWithStatus(c.status)
+			report, err := ProjectReport(context.Background(), cr, partialAPI(), c.maps)
+			got := report.Failed()
+			if got == nil {
+				t.Fatalf("Failed() = nil, want a non-nil slice")
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("Failed = %#v, want %#v", got, c.want)
+			}
+			if u := report.Unrefreshed(cr); !reflect.DeepEqual(u, c.unrefresh) {
+				t.Errorf("Unrefreshed = %#v, want %#v", u, c.unrefresh)
+			}
+			if (err != nil) != (c.wantErrors > 0) {
+				t.Errorf("joined error = %v, want errors=%d", err, c.wantErrors)
+			}
+		})
+	}
+}
+
+// A zero Report (ProjectReport on a nil cr) still gives a non-nil empty list.
+func TestFailedOnAZeroReportIsNonNil(t *testing.T) {
+	if got := (Report{}).Failed(); got == nil || len(got) != 0 {
+		t.Errorf("Failed() = %#v, want non-nil empty", got)
+	}
+}
