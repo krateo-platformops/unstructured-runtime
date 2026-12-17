@@ -1198,6 +1198,20 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		evt.EventType = ctrlevent.Observe
 	}
 
+	// A CREATE THAT A SUCCESSFUL CREATE HAS SUPERSEDED RUNS AS AN OBSERVE (#191). A Create event is
+	// a request made at evt.QueuedAt. If external-create-succeeded was stamped after that, the
+	// request was answered by another event for the same object (the recovery's pending removal
+	// queues one from the annotation watch while the same pass's Observe queues a follow-up; both
+	// ask for the one create), and calling the handler's Create again duplicates the external
+	// resource on a vendor that assigns ids. Dispatched as Observe, not dropped: the Observe sees
+	// the resource, and handles drift or a resource that is absent after all (it then queues a
+	// Create stamped after the success, which runs).
+	if evt.EventType == ctrlevent.Create && createSuperseded(evt.QueuedAt, meta.GetExternalCreateSucceeded(el)) {
+		lg.Debug("Dispatching the Create as Observe: an external create succeeded after this event was queued",
+			"queuedAt", evt.QueuedAt, "createSucceeded", meta.GetExternalCreateSucceeded(el))
+		evt.EventType = ctrlevent.Observe
+	}
+
 	lg.Debug("Start processing")
 	switch evt.EventType {
 	case ctrlevent.Create:
@@ -2610,4 +2624,24 @@ func (c *Controller) scheduleObserve(ref objectref.ObjectRef, hint time.Duration
 		RateLimited: false,
 		Priority:    LowPriority, // a patient settle check, like the resync's own Observe
 	}, ctrlevent.Event{EventType: ctrlevent.Observe, ObjectRef: ref, QueuedAt: now, PostWrite: postWrite})
+}
+
+// createSuperseded reports whether an external create succeeded after a Create event was queued.
+//
+// THE GRANULARITY DECIDES THE COMPARISON. The succeeded marker is written with second precision
+// (markerTime, RFC3339) and so is truncated DOWN: a create that succeeded at 10:00:00.9 reads
+// 10:00:00. QueuedAt is not truncated. A Create queued at 10:00:00.4 and a success at 10:00:00.9
+// would compare as "success before the event" with a plain Before, and the superseded Create would
+// run. So the event's time is truncated to the second as well, and a success in the same second as
+// the queueing counts as after it. The cost of the opposite error is bounded: a genuine Create
+// queued in the same second as a success runs as an Observe, finds the resource absent and queues
+// a follow-up Create; one stamped a second later runs. The cost of this error is a duplicate
+// external create, which cannot be taken back.
+//
+// A zero QueuedAt (an event built without one) or an unset marker never supersedes.
+func createSuperseded(queuedAt, succeeded time.Time) bool {
+	if queuedAt.IsZero() || succeeded.IsZero() {
+		return false
+	}
+	return !succeeded.Before(queuedAt.Truncate(time.Second))
 }
