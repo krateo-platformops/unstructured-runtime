@@ -723,26 +723,21 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 								QueuedAt: time.Now(),
 							}
 
-							// The same digest dedup as every other enqueue (#191): the runtime's own
-							// pending removal queues a Create here while the same pass's Observe queues
-							// a follow-up Create, and a second identical event must not be queued
-							// while one is. processNext releases the digest when the pass ends.
-							if _, loaded := items.LoadOrStore(ctrlevent.DigestForEvent(item), struct{}{}); !loaded {
-								log.WithValues(
-									"kind", item.ObjectRef.Kind,
-									"apiVersion", item.ObjectRef.APIVersion,
-									"name", item.ObjectRef.Name,
-									"namespace", item.ObjectRef.Namespace,
-									"queuedAt", item.QueuedAt,
-								).Debug("Adding event to queue for annotation change", "priority", NormalPriority, "eventType", event.EventType, "annotation", event.Annotation)
-								// Generally a user event, occurs when a user changes an annotation we are watching. We want to process these events as soon as possible, so we add them to the front of the queue.
-								// We use normal priority because these are user events that should be processed quickly, but they are not as urgent as create or delete events.
-								// This is a user event, so we want to process it quickly.
-								queue.AddWithOpts(priorityqueue.AddOpts{
-									RateLimited: false,
-									Priority:    NormalPriority,
-								}, item)
-							}
+							log.WithValues(
+								"kind", item.ObjectRef.Kind,
+								"apiVersion", item.ObjectRef.APIVersion,
+								"name", item.ObjectRef.Name,
+								"namespace", item.ObjectRef.Namespace,
+								"queuedAt", item.QueuedAt,
+							).Debug("Adding event to queue for annotation change", "priority", NormalPriority, "eventType", event.EventType, "annotation", event.Annotation)
+							// Generally a user event, occurs when a user changes an annotation we are watching. We want to process these events as soon as possible, so we add them to the front of the queue.
+							// We use normal priority because these are user events that should be processed quickly, but they are not as urgent as create or delete events.
+							// This is a user event, so we want to process it quickly.
+							queue.AddWithOpts(priorityqueue.AddOpts{
+								RateLimited: false,
+								Priority:    NormalPriority,
+							}, item)
+
 							return
 						}
 					}

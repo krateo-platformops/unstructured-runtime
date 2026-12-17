@@ -11,7 +11,6 @@ import (
 	"github.com/krateo-platformops/unstructured-runtime/pkg/meta"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -82,55 +81,54 @@ func TestCreateEventQueuedAfterSuccessStillCreates(t *testing.T) {
 	assert.EqualValues(t, 1, creates, "a genuine re-create must reach the handler's Create")
 }
 
-// Two annotation-watch triggers for the same object while one is queued: ONE queued event (#191).
-func TestAnnotationWatchEnqueueIsDeduplicated(t *testing.T) {
-	const annotation = "test.example.org/special-update"
-	opts := createTestOptions()
-	opts.ResyncInterval = time.Hour
-	opts.WatchAnnotations = ctrlevent.NewAnnotationEvents(ctrlevent.AnnotationEvent{
-		EventType:  ctrlevent.Update,
-		Annotation: annotation,
-		OnAction:   ctrlevent.OnAny,
-	})
-	ctrl := newDrainController(t, opts, &mockExternalClient{})
+// REGRESSION GUARD (#191 review): the annotation watch must keep queuing a user's edit of a watched
+// annotation while a pass of the same event type for that object is in flight. A digest dedup there
+// (released only after processItem returns) would drop the edit until the next resync.
+func TestWatchedAnnotationEditDuringInFlightObserveRunsAnotherObserve(t *testing.T) {
+	obj := createTestUnstructured("inflight", "test-namespace")
+	opts := withRealResourceVersions(drainTestOptions([]runtime.Object{obj}, durPtr(-1)))
+	opts.WatchAnnotations = DefaultWatchAnnotations()
+	opts.ResyncInterval = time.Hour // only the watch can cause a second pass
 
-	stop := make(chan struct{})
-	defer close(stop)
-	go ctrl.informer.Run(stop)
-	require.Eventually(t, ctrl.informer.HasSynced, 5*time.Second, 10*time.Millisecond, "informer never synced")
-
-	r := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace)
-	created, err := r.Create(context.TODO(), createTestUnstructured("annot", opts.Namespace), metav1.CreateOptions{})
-	require.NoError(t, err)
-
-	setAnnotation := func(v string) *unstructured.Unstructured {
-		live, err := r.Get(context.TODO(), "annot", metav1.GetOptions{})
-		require.NoError(t, err)
-		live.SetAnnotations(map[string]string{annotation: v})
-		out, err := r.Update(context.TODO(), live, metav1.UpdateOptions{})
-		require.NoError(t, err)
-		return out
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var observes atomic.Int64
+	ext := &mockExternalClient{
+		observeFunc: func(ctx context.Context, mg *unstructured.Unstructured) (ExternalObservation, error) {
+			if observes.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return ExternalObservation{ResourceExists: true, ResourceUpToDate: true}, nil
+		},
 	}
-	setAnnotation("one")
-	last := setAnnotation("two")
-
-	// A Delete event is queued by the same informer after the two annotation events, so when its
-	// digest is stored both annotation triggers have been handled. Nothing waits on time to pass.
-	now := metav1.Now()
-	last.SetDeletionTimestamp(&now)
-	_, err = r.Update(context.TODO(), last, metav1.UpdateOptions{})
-	require.NoError(t, err)
-	del := ctrlevent.Event{EventType: ctrlevent.Delete, ObjectRef: objectref.ObjectRef{
-		APIVersion: created.GetAPIVersion(), Kind: created.GetKind(), Name: created.GetName(), Namespace: created.GetNamespace()}}
-	require.Eventually(t, func() bool { _, ok := ctrl.items.Load(ctrlevent.DigestForEvent(del)); return ok },
-		5*time.Second, 10*time.Millisecond, "the sentinel Delete was never queued")
-
-	updates := 0
-	for ctrl.queue.Len() > 0 {
-		i, _, _ := ctrl.queue.GetWithPriority()
-		if e, ok := i.(ctrlevent.Event); ok && e.EventType == ctrlevent.Update {
-			updates++
+	c := newDrainController(t, opts, ext)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx, 1) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("Run did not return")
 		}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first Observe never started")
 	}
-	assert.Equal(t, 1, updates, "two annotation triggers for one object queued %d Update events", updates)
+	// The pass is in flight; a person edits a watched annotation (deletion policy: Observe, OnAny).
+	redundantEdit(t, opts, "inflight", func(o *unstructured.Unstructured) {
+		meta.AddAnnotations(o, map[string]string{meta.AnnotationKeyDeletionPolicy: "Orphan"})
+	})
+	// Let the informer deliver the edit while the pass is still in flight: it is queued once the
+	// watch has handled it, observable as a queued event.
+	require.Eventually(t, func() bool { return c.queue.Len() >= 1 }, 5*time.Second, 5*time.Millisecond,
+		"the edit made during the in-flight pass was not queued")
+	close(release)
+	require.Eventually(t, func() bool { return observes.Load() >= 2 }, 5*time.Second, 10*time.Millisecond,
+		"no second Observe ran after the in-flight pass: the edit waited for a resync")
 }
