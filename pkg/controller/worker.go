@@ -1642,6 +1642,29 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 	updateNotDeclared := updateWithheld && decision.Why(managementpolicy.Update) == managementpolicy.NotDeclared
 	onlyObserve := !decision.Policy.Allows(managementpolicy.Create) && !decision.Policy.Allows(managementpolicy.Update) && !decision.Policy.Allows(managementpolicy.Delete)
 
+	// #190: ONE deletion decision, ahead of every absent-handling branch below (the create-withheld
+	// refusal, the post-write return, the Create dispatch). An object being deleted is never
+	// dispatched a Create (processItem drops it: creating now would orphan the resource once the
+	// object is reaped), and a CreateWithheld verdict on it is pointless, so waiting for the next
+	// resync's Delete left the finalizer held. Absent is exactly what handleDelete releases on, so
+	// send that. This sits AFTER the #140 gate (the ExternalCreateIncomplete block in processItem,
+	// which returns for every unanswered create outcome and never reaches handleObserve), and the
+	// Delete event passes through that gate again before it is dispatched.
+	if !observation.ResourceExists && meta.WasDeleted(el) {
+		persistHandlerConditions()
+		c.enqueueFollowUp(ctrlevent.Event{
+			EventType: ctrlevent.Delete,
+			ObjectRef: objectref.ObjectRef{
+				APIVersion: el.GetAPIVersion(),
+				Kind:       el.GetKind(),
+				Name:       el.GetName(),
+				Namespace:  el.GetNamespace(),
+			},
+			QueuedAt: time.Now(),
+		})
+		return nil
+	}
+
 	if !observation.ResourceExists && onlyObserve && !createNotDeclared {
 		persistHandlerConditions()
 		passErr := errors.Wrap(errors.New(errExternalResourceNotExist), errReconcileObserve)
@@ -1690,19 +1713,8 @@ func (c *Controller) handleObserve(ctx context.Context, ref objectref.ObjectRef,
 
 	if !observation.ResourceExists && !createWithheld {
 		persistHandlerConditions()
-		// #190: an object that is being deleted is never dispatched a Create (processItem drops it,
-		// since creating now would orphan the resource once the object is reaped), so enqueuing one
-		// here left the finalizer to wait for the next resync's Delete. Absent is exactly what
-		// handleDelete releases on, so send that. This sits AFTER the #140 gate (the
-		// ExternalCreateIncomplete block in processItem, which returns for every unanswered
-		// create outcome and never reaches handleObserve), and the Delete event passes through that
-		// same gate again before it is dispatched.
-		evType := ctrlevent.Create
-		if meta.WasDeleted(el) {
-			evType = ctrlevent.Delete
-		}
 		item := ctrlevent.Event{
-			EventType: evType,
+			EventType: ctrlevent.Create,
 			ObjectRef: objectref.ObjectRef{
 				APIVersion: el.GetAPIVersion(),
 				Kind:       el.GetKind(),

@@ -244,3 +244,36 @@ func TestIssue190_Gate140_UnansweredMarkerOnDeletingObjectStillHolds(t *testing.
 		})
 	}
 }
+
+// (e) and (f): the other absent-handling branches of handleObserve. Each used to leave a deleting,
+// observed-absent object waiting for the next resync's Delete; the single deletion decision ahead of
+// them enqueues the Delete.
+func TestIssue190_AbsentWhileDeleting_OtherBranches(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		policy    string // management policy annotation; empty = none
+		postWrite bool
+	}{
+		{"e create withheld by policy", "observe,update,delete", false},
+		{"f post-write confirmation observe", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newI190(t, "i190-"+tc.name[:1])
+			h.resolveCreate()
+			h.cl.exists = false
+			cur := h.get()
+			if tc.policy != "" {
+				meta.AddAnnotations(cur, map[string]string{meta.AnnotationKeyManagementPolicy: tc.policy})
+				_, err := h.opts.Client.Resource(h.opts.GVR).Namespace(h.opts.Namespace).Update(context.TODO(), cur, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			}
+			h.markDeleting()
+			_ = h.ctrl.processItem(context.TODO(), ctrlevent.Event{EventType: ctrlevent.Observe, ObjectRef: h.ref, PostWrite: tc.postWrite})
+			queued := h.drain()
+			require.Equal(t, []ctrlevent.EventType{ctrlevent.Delete}, queued, "a deleting object observed absent is dispatched a Delete")
+			require.NoError(t, h.run(ctrlevent.Delete))
+			require.Equal(t, 1, h.cl.deleted)
+			require.False(t, h.finalizerPresent(), "finalizer released")
+		})
+	}
+}
