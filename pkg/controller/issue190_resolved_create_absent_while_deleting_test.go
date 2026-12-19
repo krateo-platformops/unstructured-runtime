@@ -2,8 +2,11 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/krateo-platformops/plumbing/shortid"
 	ctrlevent "github.com/krateo-platformops/unstructured-runtime/pkg/controller/event"
@@ -31,11 +34,15 @@ import (
 
 type i190Client struct {
 	exists                              bool
+	obsErr                              error
 	observed, created, updated, deleted int
 }
 
 func (c *i190Client) Observe(ctx context.Context, mg *unstructured.Unstructured) (ExternalObservation, error) {
 	c.observed++
+	if c.obsErr != nil {
+		return ExternalObservation{}, c.obsErr
+	}
 	return ExternalObservation{ResourceExists: c.exists, ResourceUpToDate: true}, nil
 }
 func (c *i190Client) Create(ctx context.Context, mg *unstructured.Unstructured) error {
@@ -195,4 +202,45 @@ func TestIssue190_Control_ObserveEventOnDeletingExistingDoesNotRelease(t *testin
 	t.Logf("Observe-only on a deleting object with the resource PRESENT: delete calls=%d finalizerPresent=%v", h.cl.deleted, h.finalizerPresent())
 	require.Zero(t, h.cl.deleted)
 	require.True(t, h.finalizerPresent())
+}
+
+// The #140 gate still holds. A deleting object whose create-pending marker is UNANSWERED is held by
+// the gate in processItem, before handleObserve is reached, so the #190 Delete conversion never
+// applies to it: no Delete is enqueued or dispatched, the handler's Delete is not called, and the
+// finalizer stays. Two ways the marker is unanswered: the existence check errors (the 503 case), and
+// the check answers absent while the marker is still inside the recovery grace period.
+func TestIssue190_Gate140_UnansweredMarkerOnDeletingObjectStillHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		obsErr error
+	}{
+		{"existence check cannot answer", errors.New("unexpected status: 503")},
+		{"absent inside the recovery grace period", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newI190(t, "i190-gate-"+strings.ReplaceAll(tc.name, " ", "-"))
+			h.resolveCreate()
+			h.cl.exists = false
+			// A later create attempt whose outcome was never answered: pending newer than succeeded.
+			cur := h.get()
+			meta.SetExternalCreatePending(cur, time.Now().Add(time.Second))
+			_, err := h.opts.Client.Resource(h.opts.GVR).Namespace(h.opts.Namespace).Update(context.TODO(), cur, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			require.True(t, meta.ExternalCreateIncomplete(h.get()), "premise: the marker is unanswered")
+			h.markDeleting()
+			h.cl.obsErr = tc.obsErr
+
+			for i := 0; i < 5; i++ {
+				_ = h.run(ctrlevent.Observe)
+				queued := h.drain()
+				require.NotContains(t, queued, ctrlevent.Delete, "the gate must not hand a marker-pending object a Delete")
+				for _, et := range queued {
+					_ = h.run(et)
+				}
+			}
+			require.Zero(t, h.cl.deleted, "the handler's Delete must not run while the create outcome is unanswered")
+			require.True(t, h.finalizerPresent(), "the finalizer is held")
+			require.True(t, meta.ExternalCreateIncomplete(h.get()), "the marker is untouched")
+		})
+	}
 }
