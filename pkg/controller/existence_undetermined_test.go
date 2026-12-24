@@ -133,6 +133,9 @@ func TestExistenceUndetermined_MarkedRefusalIsCreatingAndRequeues(t *testing.T) 
 	require.Equal(t, metav1.ConditionFalse, ready.Status,
 		"Creating must be False here: a create is pending and unconfirmed")
 
+	require.Contains(t, ready.Message, cause,
+		"Ready's message must name the cause as Synced's does: a page that shows only Ready would say nothing")
+
 	require.NotNil(t, synced, "Synced must be written: the operator has to see the backend refusal, "+
 		"which is not an internal race like statusConflict")
 	require.Contains(t, synced.Message, cause,

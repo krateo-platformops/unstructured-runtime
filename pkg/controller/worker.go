@@ -944,7 +944,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 				c.recordEvent(el, event.Warning(reasonCreateOutcomePending, actionProcessEvent, wrapped))
 
 				if cerr := setConditions(el,
-					condition.Creating(),
+					condition.WithMessage(condition.Creating(), wrapped.Error()),
 					condition.ReconcileError(wrapped),
 				); cerr != nil {
 					lg.Error(cerr, "Cannot set condition")
