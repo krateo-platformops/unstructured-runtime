@@ -82,8 +82,8 @@ that object queues normally.
 The queue is a generic **priority queue with rate limiting**
 (`pkg/controller/priorityqueue`, btree-based). Three priorities
 (`controller.go:36-38`): `HighPriority` (100) for user intent
-(create-missing / spec-change / delete), `NormalPriority` (0), `LowPriority`
-(-100) for background work (resync observes, mid-handshake replays, recovery
+(create-missing / spec-change / delete), `NormalPriority` (0) for the one
+look after a successful write, `LowPriority` (-100) for background work (resync observes, mid-handshake replays, recovery
 re-observes) so patient work never crowds out user actions.
 
 Fresh events are added **without** rate limiting. Retries are always
