@@ -11,6 +11,10 @@ timestamp: 2026-08-07T00:00:00Z
 
 Curated history (newest first); release notes stay on the git tags.
 
+- **2026-12-26 — the look after a write comes before the periodic ones (#198)**: `Ready` follows a create or
+  update through one more Observe after `PostWriteObserveAfter`. It had `LowPriority` and joined the end of the
+  resync's row, so with thousands of objects of one kind it came minutes late. It has `NormalPriority` now. A
+  handler's `RecheckAfter` keeps `LowPriority`: it can repeat for ever, and many of them would hold the resync up.
 - **2026-12-07 — an observe-only CreateWithheldByPolicy retracts once the resource is observed (#182)**:
   the cause is "absent AND create withheld", so `causeGone` (retract.go) now also holds when this pass's
   Observe answered `ResourceExists=true`, recorded once on the pass record by `handleObserve`

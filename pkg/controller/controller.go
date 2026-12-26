@@ -356,8 +356,8 @@ type Options struct {
 	// measured as 132 s after the vendor had the new value, with a 180 s resync.
 	//
 	// One Observe is queued per successful write, with AddAfter semantics (not a rate-limited
-	// requeue: it does not count toward NumRequeues) and LowPriority, through the same scheduler as
-	// a handler's RecheckAfter. A pending recheck for the object that fires no later makes it
+	// requeue: it does not count toward NumRequeues) and NormalPriority, so ahead of the periodic
+	// looks at all other objects, through the same scheduler as a handler's RecheckAfter. A pending recheck for the object that fires no later makes it
 	// redundant, so a burst of writes queues one. A handler's own CreateResult.RecheckAfter, when
 	// set, replaces this delay for that create. Nothing is queued after a failed action, a create the
 	// client reported it did not request, or a verb the policy withheld: none of them is a

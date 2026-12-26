@@ -2642,10 +2642,18 @@ func (c *Controller) scheduleObserve(ref objectref.ObjectRef, hint time.Duration
 		}
 	}
 	c.recheckPending.Store(key, deadline)
+	// A recheck is a patient settle check, like the resync's own Observe. The look after a write is not: somebody
+	// created or changed the object and waits for its Ready. In the resync's row it comes after one look at every
+	// other object of the kind, which takes minutes when there are thousands. There is one per write, so it cannot
+	// hold the resync up.
+	priority := LowPriority
+	if postWrite {
+		priority = NormalPriority
+	}
 	c.queue.AddWithOpts(priorityqueue.AddOpts{
 		After:       d,
 		RateLimited: false,
-		Priority:    LowPriority, // a patient settle check, like the resync's own Observe
+		Priority:    priority,
 	}, ctrlevent.Event{EventType: ctrlevent.Observe, ObjectRef: ref, QueuedAt: now, PostWrite: postWrite})
 }
 
