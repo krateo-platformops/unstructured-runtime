@@ -713,7 +713,7 @@ func BenchmarkAddEvent(b *testing.B) {
 			QueuedAt: time.Now(),
 		}
 		dig := ctrlevent.DigestForEvent(item)
-		controller.items.LoadOrStore(dig, struct{}{})
+		controller.items.LoadOrStore(dig, markOf(item))
 	}
 }
 

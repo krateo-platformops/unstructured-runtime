@@ -83,7 +83,7 @@ func TestCreatePendingClearsByItselfOnceExistenceAnswers(t *testing.T) {
 
 			pass := func() {
 				t.Helper()
-				ctrl.items.Store(ctrlevent.DigestForEvent(evt), struct{}{})
+				ctrl.items.Store(ctrlevent.DigestForEvent(evt), markOf(evt))
 				ctrl.queue.AddWithOpts(priorityqueue.AddOpts{}, evt)
 				require.True(t, ctrl.processNext(ctx, "test"))
 			}

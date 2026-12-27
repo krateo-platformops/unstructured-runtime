@@ -71,7 +71,7 @@ func highPriorityRunsNext(t *testing.T, metered bool) {
 	add := func(name string, priority int, at int64) {
 		ev := eventFor(opts.Namespace, ctrlevent.Observe, name, at)
 		ev.ObjectRef.APIVersion, ev.ObjectRef.Kind = createdRef(t, opts, name)
-		ctrl.items.Store(ctrlevent.DigestForEvent(ev), struct{}{})
+		ctrl.items.Store(ctrlevent.DigestForEvent(ev), markOf(ev))
 		ctrl.queue.AddWithOpts(priorityqueue.AddOpts{Priority: priority}, ev)
 	}
 	add("first", LowPriority, 1)
@@ -126,7 +126,7 @@ func TestLocalSlot_IsReleasedOnEveryExit(t *testing.T) {
 			if tc.item != nil {
 				ctrl.queue.AddWithOpts(priorityqueue.AddOpts{}, tc.item)
 			} else {
-				ctrl.items.Store(ctrlevent.DigestForEvent(evt), struct{}{})
+				ctrl.items.Store(ctrlevent.DigestForEvent(evt), markOf(evt))
 				ctrl.queue.AddWithOpts(priorityqueue.AddOpts{}, evt)
 			}
 			t.Cleanup(ctrl.queue.ShutDown)
@@ -146,7 +146,7 @@ func TestLocalSlot_IsReleasedOnEveryExit(t *testing.T) {
 func TestLocalSlot_IsReleasedWhenAPassPanics(t *testing.T) {
 	g := satGov(t, "healthy", false)
 	ctrl, evt, _ := gateController(t, g, &panicClient{})
-	ctrl.items.Store(ctrlevent.DigestForEvent(evt), struct{}{})
+	ctrl.items.Store(ctrlevent.DigestForEvent(evt), markOf(evt))
 	ctrl.queue.AddWithOpts(priorityqueue.AddOpts{}, evt)
 	t.Cleanup(ctrl.queue.ShutDown)
 

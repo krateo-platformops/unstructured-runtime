@@ -84,7 +84,7 @@ func TestFailingItemAccumulatesRequeuesOnTheDefaultLimiter(t *testing.T) {
 	ctrl, item := failingController(t, 100, time.Millisecond) // high retries: the drop must not interfere here
 
 	dig := ctrlevent.DigestForEvent(item)
-	ctrl.items.Store(dig, struct{}{})
+	ctrl.items.Store(dig, markOf(item))
 	ctrl.queue.AddWithOpts(priorityqueue.AddOpts{RateLimited: false, Priority: NormalPriority}, item)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -114,7 +114,7 @@ func TestFailingItemIsEventuallyDroppedOnceMaxRetriesIsReached(t *testing.T) {
 	ctrl, item := failingController(t, maxRetries, time.Millisecond)
 
 	dig := ctrlevent.DigestForEvent(item)
-	ctrl.items.Store(dig, struct{}{})
+	ctrl.items.Store(dig, markOf(item))
 	ctrl.queue.AddWithOpts(priorityqueue.AddOpts{RateLimited: false, Priority: NormalPriority}, item)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -163,7 +163,7 @@ func TestRecoveredItemIsForgottenSoItDoesNotInheritABackoff(t *testing.T) {
 	ctrl.SetExternalClient(&failsThenSucceeds{})
 
 	dig := ctrlevent.DigestForEvent(item)
-	ctrl.items.Store(dig, struct{}{})
+	ctrl.items.Store(dig, markOf(item))
 	ctrl.queue.AddWithOpts(priorityqueue.AddOpts{RateLimited: false, Priority: NormalPriority}, item)
 
 	ctx, cancel := context.WithCancel(context.Background())

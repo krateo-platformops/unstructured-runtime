@@ -153,7 +153,7 @@ func overlapController(t *testing.T, workers int, oc *overlapClient, names ...st
 }
 
 func enqueue(ctrl *Controller, ev ctrlevent.Event) {
-	ctrl.items.Store(ctrlevent.DigestForEvent(ev), struct{}{})
+	ctrl.items.Store(ctrlevent.DigestForEvent(ev), markOf(ev))
 	ctrl.queue.AddWithOpts(priorityqueue.AddOpts{RateLimited: false, Priority: NormalPriority}, ev)
 }
 

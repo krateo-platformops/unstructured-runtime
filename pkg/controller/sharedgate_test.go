@@ -51,7 +51,7 @@ func TestSharedGovernor_AnIdleControllerDoesNotStarveABusyOne(t *testing.T) {
 			busy, evt, _ := gateController(t, g, cc)
 			busy.runCtx = ctx
 			queues = append(queues, busy.queue.ShutDown)
-			busy.items.Store(ctrlevent.DigestForEvent(evt), struct{}{})
+			busy.items.Store(ctrlevent.DigestForEvent(evt), markOf(evt))
 			busy.queue.AddWithOpts(priorityqueue.AddOpts{}, evt)
 			wg.Add(1)
 			go func() { defer wg.Done(); busy.runWorker(ctx) }()
@@ -68,7 +68,7 @@ func TestSharedGovernor_SlotReturnedAndItemKeptOnShutdown(t *testing.T) {
 	cc := &countingClient{}
 	ctrl, evt, _ := gateController(t, g, cc)
 	t.Cleanup(ctrl.queue.ShutDown)
-	ctrl.items.Store(ctrlevent.DigestForEvent(evt), struct{}{})
+	ctrl.items.Store(ctrlevent.DigestForEvent(evt), markOf(evt))
 	ctrl.queue.AddWithOpts(priorityqueue.AddOpts{}, evt)
 	ctrl.runCtx = context.Background()
 	require.True(t, ctrl.processNext(context.Background(), "test"))

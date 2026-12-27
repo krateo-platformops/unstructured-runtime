@@ -25,6 +25,9 @@ type objectGate struct {
 	mu      sync.Mutex
 	running map[objectref.ObjectRef]bool
 	parked  map[objectref.ObjectRef]map[ctrlevent.EventType]parkedEvent
+	// onReplace hands the replaced event's queue mark to the one that takes its place (moveMark). Called
+	// under mu, so the new one cannot have run and released its mark before.
+	onReplace func(replaced, by ctrlevent.Event)
 }
 
 type parkedEvent struct {
@@ -41,6 +44,7 @@ func newObjectGate() *objectGate {
 
 // begin claims ev's object. It returns false, having parked ev, when another pass holds the object.
 // A later event of the same type replaces the parked one, keeping the HIGHER priority of the two.
+// The replaced one never runs; onReplace is told.
 func (g *objectGate) begin(ev ctrlevent.Event, priority int) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -53,8 +57,11 @@ func (g *objectGate) begin(ev ctrlevent.Event, priority int) bool {
 		byType = map[ctrlevent.EventType]parkedEvent{}
 		g.parked[ev.ObjectRef] = byType
 	}
-	if prev, ok := byType[ev.EventType]; ok && prev.priority > priority {
-		priority = prev.priority
+	if prev, ok := byType[ev.EventType]; ok {
+		priority = max(priority, prev.priority)
+		if g.onReplace != nil {
+			g.onReplace(prev.event, ev)
+		}
 	}
 	byType[ev.EventType] = parkedEvent{event: ev, priority: priority}
 	return false
