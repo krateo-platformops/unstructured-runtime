@@ -1090,9 +1090,9 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			//
 			// RETURNED, NOT ENQUEUED HERE (#104). An enqueue from inside the pass stored no digest,
 			// and could not usefully store one: it is this pass's own eventType+objectRef, which the
-			// pass end deletes (processNext's items.Delete) right after this returns. So the waiting
+			// pass end releases (processNext's releaseMark) right after this returns. So the waiting
 			// key had no digest for its whole interval, and every dedup check against it passed.
-			// handleErr requeues it after that delete, storing the digest first, as it does a retry.
+			// handleErr requeues it after that, storing the digest first, as it does a retry.
 			return &requeueAfter{after: externalCreateRecoveryReobserveInterval, priority: LowPriority}
 		} else {
 			mutate = func(o *unstructured.Unstructured) {
@@ -2621,7 +2621,7 @@ func ref2key(r objectref.ObjectRef) string {
 //
 // AddAfter semantics (AddOpts.After, RateLimited false), NOT AddRateLimited, for the reason handleErr
 // gives for a deferral: a rate-limited add counts toward NumRequeues and grows the item's backoff,
-// and a hint that will settle on its own is not a failure. No digest is stored, so a watch event
+// and a hint that will settle on its own is not a failure. No queue mark is set, so a watch event
 // arriving before it fires is queued at once and runs first, as today. recheckPending keeps one
 // recheck per object: a pending one that fires no later than this one makes this one redundant.
 func (c *Controller) scheduleRecheck(ref objectref.ObjectRef, hint time.Duration) {
