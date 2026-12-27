@@ -610,7 +610,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 					priority = LowPriority //These are events that are already being processed, so we can lower the priority
 				}
 
-				if _, loaded := items.LoadOrStore(dig, struct{}{}); !loaded {
+				if _, loaded := items.LoadOrStore(dig, markOf(item)); !loaded {
 					log.WithValues(
 						"kind", item.ObjectRef.Kind,
 						"apiVersion", item.ObjectRef.APIVersion,
@@ -657,7 +657,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 
 					dig := ctrlevent.DigestForEvent(item)
 
-					if _, loaded := items.LoadOrStore(dig, struct{}{}); !loaded {
+					if _, loaded := items.LoadOrStore(dig, markOf(item)); !loaded {
 						log.WithValues(
 							"kind", item.ObjectRef.Kind,
 							"apiVersion", item.ObjectRef.APIVersion,
@@ -779,7 +779,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 
 					dig := ctrlevent.DigestForEvent(item)
 
-					if _, loaded := items.LoadOrStore(dig, struct{}{}); !loaded {
+					if _, loaded := items.LoadOrStore(dig, markOf(item)); !loaded {
 						log.WithValues(
 							"kind", item.ObjectRef.Kind,
 							"apiVersion", item.ObjectRef.APIVersion,
@@ -807,7 +807,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 
 					dig := ctrlevent.DigestForEvent(item)
 
-					if _, loaded := items.LoadOrStore(dig, struct{}{}); !loaded {
+					if _, loaded := items.LoadOrStore(dig, markOf(item)); !loaded {
 						log.WithValues(
 							"kind", item.ObjectRef.Kind,
 							"apiVersion", item.ObjectRef.APIVersion,
@@ -902,7 +902,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 
 	wireSaturationMetrics(opts.Metrics, opts.RateLimitGovernor)
 
-	return &Controller{
+	c := &Controller{
 		dynamicClient:           opts.Client,
 		gvr:                     opts.GVR,
 		items:                   items,
@@ -928,7 +928,9 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 
 		createOutcomeUnresolvedAfter: unresolvedAfter,
 		postWriteObserveAfter:        postWriteAfter,
-	}, nil
+	}
+	c.objects.onReplace = c.moveMark
+	return c, nil
 }
 
 func (c *Controller) SetExternalClient(ec ExternalClient) {

@@ -366,6 +366,8 @@ func (c *Controller) processNext(ctx context.Context, workerID string) bool {
 	traceId, err := shortid.Generate()
 	if err != nil {
 		runtimeUtil.HandleError(fmt.Errorf("cannot generate trace ID: %v", err))
+		c.releaseMark(dig, ev) // this event gets no pass, so the next resync may queue one
+		c.queue.Done(ev)
 		if c.metrics != nil {
 			c.metrics.AddReconcileInFlight(-1)
 		}
@@ -429,7 +431,7 @@ func (c *Controller) processNext(ctx context.Context, workerID string) bool {
 		"queueLength", queueLength,
 	)
 
-	c.items.Delete(dig)
+	covered := c.releaseMark(dig, ev)
 	// FORGET ON SUCCESS ONLY (#51). Forget is how a limiter is told "this item recovered"; it
 	// deletes the item's failure record. Calling it unconditionally told the limiter that EVERY
 	// item was healthy, including the one that had just failed, and handleErr reads
@@ -455,7 +457,7 @@ func (c *Controller) processNext(ctx context.Context, workerID string) bool {
 		c.queue.Forget(ev)
 	}
 	c.queue.Done(ev)
-	c.handleErr(err, ev, priority)
+	c.requeueFailed(err, ev, priority, covered)
 	for _, p := range c.objects.end(ev) {
 		c.queue.AddWithOpts(priorityqueue.AddOpts{RateLimited: false, Priority: p.priority}, p.event)
 	}
@@ -466,6 +468,13 @@ func (c *Controller) processNext(ctx context.Context, workerID string) bool {
 }
 
 func (c *Controller) handleErr(err error, obj ctrlevent.Event, priority int) {
+	c.requeueFailed(err, obj, priority, false)
+}
+
+// requeueFailed is handleErr for a pass that knows whether another event of the same type and object waits
+// under the mark (covered, from releaseMark). The retry is then queued beside it, without a mark: the
+// waiting one can be a periodic look minutes away, and the retry has its own delay and budget.
+func (c *Controller) requeueFailed(err error, obj ctrlevent.Event, priority int, covered bool) {
 	if err == nil {
 		return
 	}
@@ -494,7 +503,7 @@ func (c *Controller) handleErr(err error, obj ctrlevent.Event, priority int) {
 	var again *requeueAfter
 	if errors.As(err, &again) {
 		dig := ctrlevent.DigestForEvent(obj)
-		if _, loaded := c.items.LoadOrStore(dig, struct{}{}); !loaded {
+		if covered || c.claimMark(dig, obj) {
 			c.queue.AddWithOpts(priorityqueue.AddOpts{
 				After:       again.after,
 				RateLimited: false,
@@ -511,8 +520,7 @@ func (c *Controller) handleErr(err error, obj ctrlevent.Event, priority int) {
 			retryEvent.QueuedAt = time.Now()
 		}
 		dig := ctrlevent.DigestForEvent(retryEvent)
-		if _, loaded := c.items.Load(dig); !loaded {
-			c.items.Store(dig, struct{}{})
+		if covered || c.claimMark(dig, obj) {
 			c.queue.AddWithOpts(priorityqueue.AddOpts{
 				After:       deferred.After,
 				RateLimited: false,
@@ -531,8 +539,7 @@ func (c *Controller) handleErr(err error, obj ctrlevent.Event, priority int) {
 			retryEvent.QueuedAt = time.Now()
 		}
 		dig := ctrlevent.DigestForEvent(retryEvent)
-		if _, loaded := c.items.Load(dig); !loaded {
-			c.items.Store(dig, struct{}{})
+		if covered || c.claimMark(dig, obj) {
 			c.queue.AddWithOpts(priorityqueue.AddOpts{
 				After:       statusConflictRequeue,
 				RateLimited: false,
@@ -554,7 +561,7 @@ func (c *Controller) handleErr(err error, obj ctrlevent.Event, priority int) {
 	}
 
 	dig := ctrlevent.DigestForEvent(retryEvent)
-	if _, loaded := c.items.Load(dig); !loaded {
+	if covered || c.claimMark(dig, obj) {
 		c.logger.WithValues(
 			"retries", c.queue.NumRequeues(obj),
 			"kind", obj.ObjectRef.Kind,
@@ -562,7 +569,6 @@ func (c *Controller) handleErr(err error, obj ctrlevent.Event, priority int) {
 			"name", obj.ObjectRef.Name,
 			"namespace", obj.ObjectRef.Namespace).
 			Debug("handling event, requequeing", "error", err)
-		c.items.Store(dig, struct{}{})
 		c.queue.AddWithOpts(priorityqueue.AddOpts{
 			RateLimited: true, // Always rate limit retries to avoid overwhelming the controller
 			Priority:    priority,
@@ -1084,9 +1090,9 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			//
 			// RETURNED, NOT ENQUEUED HERE (#104). An enqueue from inside the pass stored no digest,
 			// and could not usefully store one: it is this pass's own eventType+objectRef, which the
-			// pass end deletes (processNext's items.Delete) right after this returns. So the waiting
+			// pass end releases (processNext's releaseMark) right after this returns. So the waiting
 			// key had no digest for its whole interval, and every dedup check against it passed.
-			// handleErr requeues it after that delete, storing the digest first, as it does a retry.
+			// handleErr requeues it after that, storing the digest first, as it does a retry.
 			return &requeueAfter{after: externalCreateRecoveryReobserveInterval, priority: LowPriority}
 		} else {
 			mutate = func(o *unstructured.Unstructured) {
@@ -2522,7 +2528,7 @@ func hasConditionType(conds []metav1.Condition, t string) bool {
 // holds it. A Create already pending makes another one redundant: it runs at its own backoff, which
 // is what a failing create should do.
 func (c *Controller) enqueueFollowUp(item ctrlevent.Event) {
-	if _, loaded := c.items.LoadOrStore(ctrlevent.DigestForEvent(item), struct{}{}); loaded {
+	if _, loaded := c.items.LoadOrStore(ctrlevent.DigestForEvent(item), markOf(item)); loaded {
 		return
 	}
 	c.queue.AddWithOpts(priorityqueue.AddOpts{
@@ -2615,7 +2621,7 @@ func ref2key(r objectref.ObjectRef) string {
 //
 // AddAfter semantics (AddOpts.After, RateLimited false), NOT AddRateLimited, for the reason handleErr
 // gives for a deferral: a rate-limited add counts toward NumRequeues and grows the item's backoff,
-// and a hint that will settle on its own is not a failure. No digest is stored, so a watch event
+// and a hint that will settle on its own is not a failure. No queue mark is set, so a watch event
 // arriving before it fires is queued at once and runs first, as today. recheckPending keeps one
 // recheck per object: a pending one that fires no later than this one makes this one redundant.
 func (c *Controller) scheduleRecheck(ref objectref.ObjectRef, hint time.Duration) {

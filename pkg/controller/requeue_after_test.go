@@ -103,7 +103,7 @@ func (f *requeueFixture) eventCount() int {
 
 func (f *requeueFixture) run(t *testing.T) {
 	t.Helper()
-	f.ctrl.items.Store(ctrlevent.DigestForEvent(f.item), struct{}{})
+	f.ctrl.items.Store(ctrlevent.DigestForEvent(f.item), markOf(f.item))
 	f.ctrl.queue.AddWithOpts(priorityqueue.AddOpts{RateLimited: false, Priority: NormalPriority}, f.item)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

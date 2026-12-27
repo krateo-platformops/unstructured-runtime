@@ -132,7 +132,7 @@ func TestRunWorker_RequeuesOnProcessErrorAndRemovesItem(t *testing.T) {
 		QueuedAt: time.Now(),
 	}
 	dig := ctrlevent.DigestForEvent(item)
-	ctrl.items.Store(dig, struct{}{})
+	ctrl.items.Store(dig, markOf(item))
 	ctrl.queue.AddWithOpts(priorityqueue.AddOpts{RateLimited: false, Priority: NormalPriority}, item)
 
 	done := make(chan struct{})
@@ -193,7 +193,7 @@ func TestRunWorker_ShutDown(t *testing.T) {
 		QueuedAt: time.Now(),
 	}
 	dig := ctrlevent.DigestForEvent(item)
-	ctrl.items.Store(dig, struct{}{})
+	ctrl.items.Store(dig, markOf(item))
 
 	// enqueue the event
 	ctrl.queue.AddWithOpts(priorityqueue.AddOpts{RateLimited: false, Priority: NormalPriority}, item)

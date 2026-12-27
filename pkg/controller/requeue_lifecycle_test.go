@@ -86,14 +86,14 @@ func TestLifecycle_AFailedCreateKeepsTheOnlyCreateKey(t *testing.T) {
 			if failedFirst {
 				create := observe
 				create.EventType = ctrlevent.Create
-				ctrl.items.Store(ctrlevent.DigestForEvent(create), struct{}{})
+				ctrl.items.Store(ctrlevent.DigestForEvent(create), markOf(create))
 				ctrl.queue.AddWithOpts(priorityqueue.AddOpts{}, create)
 				require.True(t, ctrl.processNext(context.Background(), "test"))
 				require.Equal(t, 2, rq.added(ctrlevent.Create), "setup: the failed Create was not re-added for its retry")
 			}
 			before := rq.added(ctrlevent.Create)
 
-			ctrl.items.Store(ctrlevent.DigestForEvent(observe), struct{}{})
+			ctrl.items.Store(ctrlevent.DigestForEvent(observe), markOf(observe))
 			ctrl.queue.AddWithOpts(priorityqueue.AddOpts{}, observe)
 			require.True(t, ctrl.processNext(context.Background(), "test"))
 
@@ -125,7 +125,7 @@ func TestRecoveryReobserveHoldsItsDigestWhileItWaits(t *testing.T) {
 	_, err = res.Update(context.TODO(), u, metav1.UpdateOptions{})
 	require.NoError(t, err)
 
-	ctrl.items.Store(ctrlevent.DigestForEvent(observe), struct{}{})
+	ctrl.items.Store(ctrlevent.DigestForEvent(observe), markOf(observe))
 	ctrl.queue.AddWithOpts(priorityqueue.AddOpts{}, observe)
 	require.True(t, ctrl.processNext(context.Background(), "test"))
 
@@ -133,6 +133,6 @@ func TestRecoveryReobserveHoldsItsDigestWhileItWaits(t *testing.T) {
 	require.Equal(t, 0, rq.added(ctrlevent.Create), "a create was enqueued inside the recovery grace")
 	_, held := ctrl.items.Load(ctrlevent.DigestForEvent(observe))
 	require.True(t, held, "the waiting re-observe holds no digest, so a second key can join it")
-	_, loaded := ctrl.items.LoadOrStore(ctrlevent.DigestForEvent(observe), struct{}{})
+	_, loaded := ctrl.items.LoadOrStore(ctrlevent.DigestForEvent(observe), markOf(observe))
 	require.True(t, loaded, "an event arriving during the wait was not deduped")
 }

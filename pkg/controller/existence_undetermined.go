@@ -38,8 +38,8 @@ import "errors"
 //
 // # Why this is a refinement rather than a fix for an outage
 //
-// A transient refusal does not wedge the resource today: the digest dedupe is cleared at the top of
-// processItem (worker.go, the only production items.Delete), so the periodic resync enqueues another
+// A transient refusal does not wedge the resource today: the pass that ends releases its queue mark
+// (releaseMark), so the periodic resync enqueues another
 // Observe and the check runs again. An unmarked transient refusal is therefore a WRONG CONDITION for
 // about one resync interval, not a permanent state.
 //
