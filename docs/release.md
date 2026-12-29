@@ -16,8 +16,8 @@ workflows and existing tags:
   fetched by consumers straight from the git tag via the Go module proxy.
   There is **no image, no chart, no OCI artifact** — unlike the platform's
   component repos, nothing here runs `release-oci.yaml`.
-- **Tag format**: `vX.Y.Z` **with the `v` prefix** (Go modules require it;
-  latest: `v1.4.0`). This deliberately differs from the org's chart/image
+- **Tag format**: `vX.Y.Z` **with the `v` prefix** (Go modules require
+  it). This deliberately differs from the org's chart/image
   repos, whose tags carry no prefix.
 - **No release workflow and no GitHub Releases**: the only CI is
   [.github/workflows/test.yaml](../.github/workflows/test.yaml) —
@@ -43,8 +43,7 @@ workflows and existing tags:
    ```
 
 4. Bump consumers — `composition-dynamic-controller` first — with
-   `go get github.com/krateo-platformops/unstructured-runtime@v1.x.y`, and
-   re-pin [docs/llms.txt](./llms.txt) to the new tag.
+   `go get github.com/krateo-platformops/unstructured-runtime@v1.x.y`.
 
 Breaking changes to the exported surface require a new major
 (`/v2` module path); within `v1` the surface is append-only.

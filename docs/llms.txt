@@ -1,11 +1,13 @@
-# unstructured-runtime — LLM doc index (pinned: v1.4.0)
-# One line per file; regenerate the pin on release. This is a tag-only Go library:
-# read files at the tag matching the consumer's go.mod pin (tags are v-prefixed).
+# unstructured-runtime: LLM doc index. Read the files at the tag you run.
+# One line per file. This is a tag-only Go library: that tag is the version in the consumer's go.mod (v-prefixed).
 docs/index.md: the map — what unstructured-runtime is + links to the whole bundle
 docs/overview.md: the reconcile loop and recovery semantics traced to pkg/controller — intake/classification, priority queue, external-create handshake, 2m-grace incomplete-create recovery, fail-on-409 pending write, Observe side-effect-free rule
 docs/usage.md: go get + minimal code to a running controller; the ExternalClient contract; operator annotations
 docs/configuration.md: the whole config surface — builder options, controller.Options, telemetry gates, DEBUG and OTEL_EXPORTER_OTLP_* env
 docs/api.md: the exported Go API surface, package by package
+docs/ready-reasons.md: every condition reason this library writes, with since, meaning and what clears it
+docs/ready-reasons.json: the same table for programs
+docs/design/rate-limit-governor.md: design for slowing reconciles down when a server expresses a rate limit (not implemented)
 docs/examples.md: index of the runnable examples
 docs/release.md: how a release ships — tag-only, vX.Y.Z tags, no OCI artifacts, no release workflow
 docs/log.md: curated history

@@ -37,4 +37,4 @@ composition on the platform reconciles through this code.
 - [release](./release.md) — how a release ships: tag-only Go library,
   `vX.Y.Z` tags, no OCI artifacts.
 - [log](./log.md) — curated history.
-- [llms.txt](./llms.txt) — the version-pinned agent index of this bundle.
+- [llms.txt](./llms.txt) — the index of this bundle for assistants: one line per file.
