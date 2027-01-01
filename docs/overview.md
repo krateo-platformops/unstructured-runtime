@@ -175,7 +175,10 @@ reality by observing** (`worker.go:338-410`):
   `external-create-pending` marker and proceed to a fresh create.
 
 Manual escape hatch: deleting `krateo.io/external-create-pending` by hand is a
-watched annotation that immediately queues a Create event.
+watched annotation that immediately queues a Create event. For an object that is
+not wanted any more, and after verifying at the external system, set
+`krateo.io/deletion-policy: orphan` and delete it: it is released without another
+call to the external system.
 
 ## Observe must be side-effect-free
 

@@ -11,6 +11,10 @@ timestamp: 2026-08-07T00:00:00Z
 
 Curated history (newest first); release notes stay on the git tags.
 
+- **2027-01-01 — an unanswered create names the way out that creates nothing**: the `CreateOutcomeUnknown`,
+  `CreateOutcomeUnresolved` and `DeletionWaitsOnCreateOutcome` texts offered only removing
+  `external-create-pending`, which creates at once. They now also name `deletion-policy: orphan` plus delete, for an
+  object that is not wanted any more, after verifying at the external system. Behaviour is unchanged.
 - **2026-12-26 — the look after a write comes before the periodic ones (#198)**: `Ready` follows a create or
   update through one more Observe after `PostWriteObserveAfter`. It had `LowPriority` and joined the end of the
   resync's row, so with thousands of objects of one kind it came minutes late. It has `NormalPriority` now. A

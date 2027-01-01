@@ -63,13 +63,17 @@ const waysOut = "A \"no match\" is not proof of absence: the API may compare ide
 	"(b) if you have verified that it does not exist, remove the " + meta.AnnotationKeyExternalCreatePending +
 	" annotation, "
 
+// The way out that creates nothing, for an object nobody wants any more.
+const orphanAnnotation = meta.AnnotationKeyDeletionPolicy + ": " + meta.DeletionPolicyOrphan
+
 const (
 	// msgCreateOutcomeUnresolved: first %s = marker timestamp, second = age. It makes no promise to
 	// clear: an answer ends the state, and the text says so without promising one.
 	msgCreateOutcomeUnresolved = "the create outcome is unresolved: " + meta.AnnotationKeyExternalCreatePending +
 		" was set at %s (%s ago) and no existence check since has determined whether the external resource exists. " +
 		"Checks continue on every resync, and an answer ends this state; until then reconciliation and deletion wait. " +
-		waysOut + "which enqueues a create."
+		waysOut + "which enqueues a create. If it does not exist and the object is not wanted any more, set " + orphanAnnotation +
+		" and delete it instead: it is released without another call to the external system, and whatever exists there is kept."
 	// msgCreateOutcomeUnresolvedNoDelete is the same for an object that may not be deleted: its deletion
 	// does not wait (the verb gate releases the finalizer first), so the text says that instead.
 	msgCreateOutcomeUnresolvedNoDelete = "the create outcome is unresolved: " + meta.AnnotationKeyExternalCreatePending +
@@ -80,7 +84,8 @@ const (
 	msgDeletionWaitsOnCreateOutcome = "deletion is blocked: this object is being deleted while " + meta.AnnotationKeyExternalCreatePending +
 		" (set at %s, %s ago) is still unanswered, so whether the external resource exists is unknown. " +
 		"The finalizer is not released on its own, because the resource may exist and would be left behind. " +
-		waysOut + "after which deletion proceeds."
+		waysOut + "after which deletion proceeds. Or, also once verified, set " + orphanAnnotation +
+		": it is released without another call to the external system, and whatever exists there is kept."
 	causePrefix = " Last check: "
 
 	// maxConditionCauseBytes bounds the handler's error text in a condition message. An event gets
