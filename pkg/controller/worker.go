@@ -109,8 +109,9 @@ const (
 	// deletion clause is true for it),
 	// so it says the three things that cost a consumer 58 minutes of a hung `kubectl delete` (#107):
 	// deletion waits on it too; it clears BY ITSELF on the first resync whose check answers (the gate
-	// returns nil and the object is re-examined every resync); and removing the annotation is only for
-	// a check that can NEVER answer, after verifying the external resource. Diego, 2026-11-17: the gate
+	// returns nil and the object is re-examined every resync); and the ways out are only for a check
+	// that does not answer, after verifying the external resource. Orphan-and-delete comes first: removing
+	// the annotation creates at once, which can cost money or duplicate. Diego, 2026-11-17: the gate
 	// keeps blocking, and once the cause is solved nothing needs a human.
 	//
 	// Needle: "checked again on every resync". Consumer fleets match on it, in source (grep) and in emitted
@@ -119,9 +120,10 @@ const (
 	// (pinned by TestConsumerNeedlesStayInOneLiteral, #151). A rewording that removes or moves it
 	// must be announced in the release notes.
 	errCreateIncomplete = "cannot determine creation result; reconciliation and deletion both wait for it, and it is checked again on every resync, " +
-		"clearing by itself once the existence check answers - remove the " + meta.AnnotationKeyExternalCreatePending +
-		" annotation only if that check can never answer, and only after verifying that the external resource does NOT exist: " +
-		"removing it enqueues a create immediately (oasgen-provider#674), so removing it while the resource exists creates a duplicate"
+		"clearing by itself once the existence check answers for this object. If it does not, first verify at the external system that the resource does NOT exist. " +
+		"Then, if the object is not wanted any more, set " + meta.AnnotationKeyDeletionPolicy + ": " + meta.DeletionPolicyOrphan + " and delete it: " +
+		"it is released without another call to the external system, and whatever exists there is kept. " +
+		"If it is still wanted, remove the " + meta.AnnotationKeyExternalCreatePending + " annotation: that enqueues a create immediately, a duplicate if the resource exists"
 	// errCreateIncompleteNoDelete is errCreateIncomplete for an object whose management decision does NOT
 	// allow Delete (a management policy without delete, or an API that declares no delete verb). For
 	// that object the deletion clause of errCreateIncomplete is false: the verb gate releases the
@@ -129,9 +131,9 @@ const (
 	// (Warning DeleteNotDeclared). Everything else is byte-identical, including the needle, which sits in
 	// ONE literal here too (TestConsumerNeedlesStayInOneLiteral). Chosen by createIncompleteMessage.
 	errCreateIncompleteNoDelete = "cannot determine creation result; reconciliation waits for it (deleting this object releases it immediately and keeps the external resource, because its management policy or API declares no delete), and it is checked again on every resync, " +
-		"clearing by itself once the existence check answers - remove the " + meta.AnnotationKeyExternalCreatePending +
-		" annotation only if that check can never answer, and only after verifying that the external resource does NOT exist: " +
-		"removing it enqueues a create immediately (oasgen-provider#674), so removing it while the resource exists creates a duplicate"
+		"clearing by itself once the existence check answers for this object. If it does not, first verify at the external system that the resource does NOT exist. " +
+		"Then, if the object is not wanted any more, delete it. " +
+		"If it is still wanted, remove the " + meta.AnnotationKeyExternalCreatePending + " annotation: that enqueues a create immediately, a duplicate if the resource exists"
 	// errCreatePendingUndetermined is the MARKED counterpart of errCreateIncomplete, and it exists
 	// because that string's remediation is destructive for exactly the case a handler marks transient:
 	// it tells an operator to remove the create-pending annotation, which hands the resource back to a

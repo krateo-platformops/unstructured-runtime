@@ -115,11 +115,13 @@ recorders, pluralizer, no-op logger, disabled metrics server); every knob is a
       Its message states the marker's age, says a "no match" is not proof of
       absence (the API may compare identifiers differently, for example by case or
       normalisation), and gives both ways out: correct the object's identifier if
-      the resource exists under another form, or, once verified absent, remove the
-      annotation (which enqueues a create). It promises no self-clearing.
+      the resource exists under another form; or, once verified absent, set
+      `krateo.io/deletion-policy: orphan` and delete an object that is not wanted
+      any more (no further call to the external system), or remove the annotation
+      if it is still wanted (which enqueues a create). It promises no self-clearing.
     - Being deleted, on the first pass that sees the `deletionTimestamp`, at any
       marker age: `Ready=False/DeletionWaitsOnCreateOutcome`, with the same ways
-      out. The finalizer is **never** released because of this report.
+      out (setting `orphan` releases it at once). The finalizer is **never** released because of this report.
     - One Warning event (same reason name) and one Info log line per transition
       (`create outcome escalated` / `deletion waiting on create outcome`, keys
       `object`, `reason`, `pendingSince`, `pendingAge`, `bound`). Repeats of an
