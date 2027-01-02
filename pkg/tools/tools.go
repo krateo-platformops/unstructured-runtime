@@ -269,6 +269,11 @@ func PatchStatusConditions(ctx context.Context, el *unstructured.Unstructured, o
 		// pass may already have written its Ready), and refusing costs only one write, because the
 		// spec change that moved the generation has queued the pass that judges N+1. Nothing is
 		// written; the caller gets ErrStatusConflict and the next pass judges.
+		//
+		// The same for another object that has taken the name since el was read: the verdict is not about it.
+		if a, b := el.GetUID(), live.GetUID(); a != "" && b != "" && a != b {
+			return el, fmt.Errorf("%w: the stored object (UID %s) is not the one this write was judged for (UID %s)", ErrStatusConflict, b, a)
+		}
 		if reason := staleGenerationReason(el, live, opts); reason != "" {
 			return el, fmt.Errorf("%w: %s", ErrStatusConflict, reason)
 		}
