@@ -298,7 +298,7 @@ older.
 **Listed keys the runtime writes (rule 2c).** `external-create-pending`, `-succeeded` and `-failed` are
 listed. They are written before the stamping status write and take a new value once per create attempt,
 never per pass. They are watched for a person's edit, but the runtime's OWN write of one queues no
-annotation event: annotation events are queued unrate-limited, so each attempt's marker write would become
+annotation event: a change is acted on at once, so each attempt's marker write would become
 an immediate Observe that finds a not-yet-visible resource and queues a second Create ahead of the
 confirmation Observe and the error backoff (measured: 2 create calls in 10s instead of 1 on a handler that
 never converges). The runtime records each marker value before it writes it (`noteOwnMarker`), and the

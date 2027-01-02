@@ -57,7 +57,7 @@ func gateControllerWith(t *testing.T, gov ratelimit.Governor, ec ExternalClient,
 	if mutate != nil {
 		mutate(&opts)
 	}
-	// createTestOptions leaves MaxRetries at zero, and handleErr DROPS a failure when
+	// createTestOptions leaves MaxRetries at zero, and finishPass DROPS a failure when
 	// NumRequeues >= maxRetries — so with zero every real failure is dropped before it reaches the
 	// queue, and no test here could tell a deferral from a failure. The builder's default is 5;
 	// use it, so this fixture retries the way a production controller does.
@@ -180,7 +180,7 @@ func TestGate_KeyErrorFailsOpen(t *testing.T) {
 }
 
 // A DEFERRAL MUST NOT CONSUME BACKOFF. This is the interaction with #52 the wiring was held for:
-// handleErr must requeue a deferral without the rate-limited add, so it neither grows the item's
+// finishPass must requeue a deferral without the rate-limited add, so it neither grows the item's
 // backoff nor counts toward maxRetries — a global condition must not inflate a per-item one, and
 // must never DROP an event that has nothing wrong with it.
 func TestHandleErr_DeferralDoesNotConsumeBackoff(t *testing.T) {
@@ -189,7 +189,7 @@ func TestHandleErr_DeferralDoesNotConsumeBackoff(t *testing.T) {
 	before := ctrl.queue.NumRequeues(evt)
 	for i := 0; i < ctrl.maxRetries+3; i++ {
 		ctrl.items.Delete(ctrlevent.DigestForEvent(evt))
-		ctrl.handleErr(&ratelimit.DeferredError{
+		ctrl.finishPass(&ratelimit.DeferredError{
 			Deferral: &ratelimit.Deferral{Key: "k", Reason: ratelimit.DeferAtCapacity},
 			After:    time.Millisecond,
 		}, evt, NormalPriority)
@@ -202,9 +202,9 @@ func TestHandleErr_DeferralDoesNotConsumeBackoff(t *testing.T) {
 		before, after)
 
 	// CONTROL: a genuine failure through the SAME path MUST count, or the assertion above passes
-	// against a handleErr that never counts anything.
+	// against a finishPass that never counts anything.
 	ctrl.items.Delete(ctrlevent.DigestForEvent(evt))
-	ctrl.handleErr(errors.New("a real failure"), evt, NormalPriority)
+	ctrl.finishPass(errors.New("a real failure"), evt, NormalPriority)
 	require.Eventually(t, func() bool { return ctrl.queue.NumRequeues(evt) > after }, time.Second, 5*time.Millisecond,
 		"a real failure did not increment NumRequeues, so this test cannot tell a deferral from a "+
 			"failure and the assertion above proves nothing")
@@ -256,7 +256,7 @@ func TestHandleErr_DeferralIsRequeuedEvenAtMaxRetries(t *testing.T) {
 
 	t.Run("a deferral at maxRetries is requeued", func(t *testing.T) {
 		ctrl, evt := setup(t)
-		ctrl.handleErr(&ratelimit.DeferredError{
+		ctrl.finishPass(&ratelimit.DeferredError{
 			Deferral: &ratelimit.Deferral{Key: "k", Reason: ratelimit.DeferAtCapacity},
 			After:    time.Millisecond,
 		}, evt, NormalPriority)
@@ -266,10 +266,10 @@ func TestHandleErr_DeferralIsRequeuedEvenAtMaxRetries(t *testing.T) {
 	})
 
 	// CONTROL: at the same count a real failure IS dropped. Without it the arm above passes against
-	// a handleErr that never drops anything.
+	// a finishPass that never drops anything.
 	t.Run("control: a real failure at maxRetries is dropped", func(t *testing.T) {
 		ctrl, evt := setup(t)
-		ctrl.handleErr(errors.New("a real failure"), evt, NormalPriority)
+		ctrl.finishPass(errors.New("a real failure"), evt, NormalPriority)
 		require.Never(t, func() bool { return ctrl.queue.Len() > 0 }, 200*time.Millisecond, 5*time.Millisecond,
 			"a real failure at maxRetries was requeued, so the arm above cannot show the order matters")
 	})

@@ -54,7 +54,7 @@ every informer callback into a typed `ctrlevent.Event`
   (`controller.go:229-255`).
 - **Update** with a deletion timestamp → Delete event at High priority.
 - **Update** matching a **watched annotation** rule (`WatchAnnotations`) →
-  the configured event type at Normal priority. The builder registers two by
+  the configured event type at High priority. The builder registers two by
   default: any change of `krateo.io/paused` → Observe, and deletion of
   `krateo.io/external-create-pending` → Create (the operator's manual-recovery
   lever) (`pkg/controller/builder/options.go:51-52`).
@@ -72,10 +72,26 @@ every informer callback into a typed `ctrlevent.Event`
   and skipped — external cleanup is not run for resources that merely left the
   controller's view (`controller.go:448-504`).
 
-**Dedup**: every event is hashed (`ctrlevent.DigestForEvent`) and recorded in a
-`sync.Map`; an event already queued or in flight is not queued again. The digest
-is deleted after processing (`worker.go:202`), so the next classification for
-that object queues normally.
+**One waiting event per object and type** (`pkg/controller/queuemark.go`). A
+mark, keyed by the hash of event type and object (`ctrlevent.DigestForEvent`),
+stands for the event that waits or runs, and changes together with the event's
+place in the queue. What a second event does depends on its kind:
+
+- a **periodic look** or a follow-up is dropped: the waiting event does its work;
+- a **change** (a new spec, a watched annotation; also on an object being
+  deleted) is never dropped. If an event waits, it moves to the front of the
+  queue and makes one pass for both. If its pass already runs, one more pass
+  follows it directly, however many changes came. Two passes of one object never
+  overlap (`objectgate.go`).
+- a change **ends the pause** after a failed pass, a lost status race or a
+  handler's `RequeueAfter`, and the event starts with all its retries, so a mended value
+  is tried at once. The same holds for a failed create or update that the look at
+  the changed object decides on again. Each object may end 5 pauses in a row and
+  then one a minute. Something that rewrites a spec without end therefore waits
+  out the pauses like everybody else. A wait set by the **rate-limit governor** is
+  not shortened, the event only gets its High priority when the wait ends.
+
+Writes that change neither the spec nor a watched annotation queue nothing.
 
 ## Queue, priorities, retry
 
@@ -87,7 +103,7 @@ look after a successful write, `LowPriority` (-100) for background work (resync 
 re-observes) so patient work never crowds out user actions.
 
 Fresh events are added **without** rate limiting. Retries are always
-rate-limited (`worker.go:238-241`): on error `handleErr` requeues at the same
+rate-limited (`worker.go`): on error `requeueFailed` requeues at the same
 priority through the configured limiter until `MaxRetries` (default 5) is
 reached, then drops the event — the next resync will pick the object up again.
 The builder's default limiter is the max of a per-item exponential backoff

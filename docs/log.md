@@ -11,6 +11,12 @@ timestamp: 2026-08-07T00:00:00Z
 
 Curated history (newest first); release notes stay on the git tags.
 
+- **2027-01-02 — a change is handled before periodic looks**: a changed spec moves the event that waits for the
+  object to the front of the queue, or asks for one more pass after the one that runs. It also ends the pause after a
+  failure, 5 times in a row per object and then once a minute. Watched annotations follow the same rule at High
+  priority (Normal before) and are no longer queued once per write. A mark and its event's place in the queue change
+  under one lock. `PriorityQueue` gained `Raise` and `TakeDelayed`: only a type that implements the interface outside
+  this module has to add them. Handlers need no change.
 - **2027-01-01 — an unanswered create names the way out that creates nothing**: the `CreateOutcomeUnknown`,
   `CreateOutcomeUnresolved` and `DeletionWaitsOnCreateOutcome` texts offered only removing
   `external-create-pending`, which creates at once. They now also name `deletion-policy: orphan` plus delete, for an

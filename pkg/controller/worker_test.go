@@ -99,7 +99,7 @@ func (f *countingObserveError) Delete(ctx context.Context, mg *unstructured.Unst
 // nothing left in the queue — and it is NOT processed again.
 //
 // The previous version polled NumRequeues >= 3 and then asserted the digest was gone. NumRequeues
-// reaches 3 inside the THIRD requeue's AddWithOpts, after handleErr has re-Stored the digest, while
+// reaches 3 inside the THIRD requeue's AddWithOpts, after finishPass has re-Stored the digest, while
 // the fourth pass (the one that drops) is still pending — so the assertion sampled a state the
 // worker passes through on every run and failed whenever the poll landed in that window.
 func TestRunWorker_RequeuesOnProcessErrorAndRemovesItem(t *testing.T) {
@@ -495,12 +495,12 @@ func TestProcessItem_ExternalCreateIncomplete_RecoversViaObserve(t *testing.T) {
 			ObjectRef: objectref.ObjectRef{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace()},
 		}
 		// #104: the pass RETURNS the re-observe as a requeue-after result instead of enqueueing it
-		// from inside, and handleErr (run by processNext after the pass end) re-adds it with its
-		// digest. Driven through both here, so a requeue that handleErr dropped still fails below.
+		// from inside, and finishPass (run by processNext after the pass end) re-adds it with its
+		// digest. Driven through both here, so a requeue that finishPass dropped still fails below.
 		perr := ctrl.processItem(context.TODO(), ev)
 		var again *requeueAfter
 		require.ErrorAs(t, perr, &again, "within the grace the pass must ask to be re-observed")
-		ctrl.handleErr(perr, ev, LowPriority)
+		ctrl.finishPass(perr, ev, LowPriority)
 
 		got, err := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).Get(context.TODO(), obj.GetName(), metav1.GetOptions{})
 		require.NoError(t, err)
@@ -577,9 +577,9 @@ func TestHandleErr_RetryAddsToQueue(t *testing.T) {
 	// initial num requeues should be 0
 	require.Equal(t, 0, ctrl.queue.NumRequeues(ev))
 
-	// call handleErr with an error - should add back to queue and increment requeue count
+	// call finishPass with an error - should add back to queue and increment requeue count
 	ctrl.maxRetries = 3
-	ctrl.handleErr(errors.New("boom"), ev, NormalPriority)
+	ctrl.finishPass(errors.New("boom"), ev, NormalPriority)
 	// allow some time for queue bookkeeping
 	time.Sleep(10 * time.Millisecond)
 	require.GreaterOrEqual(t, ctrl.queue.NumRequeues(ev), 1)

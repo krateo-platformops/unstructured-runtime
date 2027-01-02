@@ -88,13 +88,13 @@ func TestAnObjectThatLeftTheSelectorIsNotActedOn(t *testing.T) {
 	}
 }
 
-// A re-read in the middle of a pass can find the object gone from the selector too. handleErr drops
+// A re-read in the middle of a pass can find the object gone from the selector too. finishPass drops
 // that error instead of requeueing it: a retry could only fetch the object again and drop it then.
 func TestLeftSelectorErrorIsNotRequeued(t *testing.T) {
 	sid, err := shortid.New(1, shortid.DefaultABC, 2342)
 	require.NoError(t, err)
 	opts := createTestOptions()
-	// A retry budget, or handleErr drops EVERY error at its maxRetries check and the "not requeued"
+	// A retry budget, or finishPass drops EVERY error at its maxRetries check and the "not requeued"
 	// assertion passes for any error at all (it did, before the control below caught it).
 	opts.MaxRetries = 5
 	ctrl, err := New(sid, opts)
@@ -104,8 +104,8 @@ func TestLeftSelectorErrorIsNotRequeued(t *testing.T) {
 			APIVersion: "test.example.org/v1", Kind: "Test", Name: name, Namespace: "test-namespace"}}
 	}
 	left, other := evt("left"), evt("other")
-	ctrl.handleErr(fmt.Errorf("observe: %w", errLeftSelector), left, 0)
-	ctrl.handleErr(fmt.Errorf("observe: transient"), other, 0)
+	ctrl.finishPass(fmt.Errorf("observe: %w", errLeftSelector), left, 0)
+	ctrl.finishPass(fmt.Errorf("observe: transient"), other, 0)
 	_, leftQueued := ctrl.items.Load(ctrlevent.DigestForEvent(left))
 	_, otherQueued := ctrl.items.Load(ctrlevent.DigestForEvent(other))
 	require.False(t, leftQueued, "a left-selector error was requeued")

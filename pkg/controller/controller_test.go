@@ -535,7 +535,7 @@ func TestUpdateFunc_WatchAnnotations(t *testing.T) {
 
 		fmt.Println("Got from queue:", e.EventType, e.ObjectRef.Name, "with priority", priority)
 
-		if ctrlevent.DigestForEvent(e) == dig && priority == NormalPriority {
+		if ctrlevent.DigestForEvent(e) == dig && priority == HighPriority {
 			found = true
 			break
 		}

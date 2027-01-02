@@ -34,7 +34,7 @@ func TestObserveAbsentDoesNotAddASecondCreate(t *testing.T) {
 			create := observe
 			create.EventType = ctrlevent.Create
 			if pending {
-				// What handleErr leaves for a Create waiting out its backoff: its digest is stored.
+				// What finishPass leaves for a Create waiting out its backoff: its digest is stored.
 				ctrl.items.Store(ctrlevent.DigestForEvent(create), markOf(create))
 			}
 			ctrl.items.Store(ctrlevent.DigestForEvent(observe), markOf(observe))

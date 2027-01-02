@@ -453,7 +453,11 @@ type Controller struct {
 	dynamicClient dynamic.Interface
 	gvr           schema.GroupVersionResource
 	queue         priorityqueue.PriorityQueue[any]
-	items         *sync.Map
+	items         *sync.Map // queueMark by digest (queuemark.go)
+	// marksMu keeps items and the queue in step: a mark and its event's place in the queue change under it.
+	marksMu sync.Mutex
+	// pauseEnds holds, per object, how many more pauses a change may end (mayEndPause).
+	pauseEnds sync.Map
 	// ownMarkers holds the external-create-* marker values this runtime is about to write, keyed by
 	// object ID (ownObjectID: the UID, namespace/name when there is none) and key. See noteOwnMarker and the UpdateFunc.
 	ownMarkers        *sync.Map
@@ -571,6 +575,8 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 		return nil, fmt.Errorf("failed to create listwatcher: %w", err)
 	}
 
+	var c *Controller // set below, before the informer runs
+
 	_, informer := cache.NewInformerWithOptions(cache.InformerOptions{
 		ListerWatcher: lw,
 		ObjectType:    &unstructured.Unstructured{},
@@ -595,7 +601,6 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 					},
 					QueuedAt: time.Now(),
 				}
-				dig := ctrlevent.DigestForEvent(item)
 
 				// Checking if the object is already being processed
 				priority := NormalPriority
@@ -610,7 +615,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 					priority = LowPriority //These are events that are already being processed, so we can lower the priority
 				}
 
-				if _, loaded := items.LoadOrStore(dig, markOf(item)); !loaded {
+				if c.queueOnce(queue, item, priority) {
 					log.WithValues(
 						"kind", item.ObjectRef.Kind,
 						"apiVersion", item.ObjectRef.APIVersion,
@@ -621,10 +626,6 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 					// Generally a user event, occurs when a user creates a resource or the resource is first seen
 					// by the controller. We want to process these events as soon as possible, so we add them to the front of the queue.
 					// However, if the resource has an annotation that indicates it is being processed, we lower the priority.
-					queue.AddWithOpts(priorityqueue.AddOpts{
-						RateLimited: false,
-						Priority:    priority,
-					}, item)
 				}
 			},
 			UpdateFunc: func(old, new interface{}) {
@@ -655,9 +656,16 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 						QueuedAt: time.Now(),
 					}
 
-					dig := ctrlevent.DigestForEvent(item)
-
-					if _, loaded := items.LoadOrStore(dig, markOf(item)); !loaded {
+					// A deletion waits like any other event of its type, but what a person changes while it
+					// retries (a policy, a credential) is acted on at once.
+					_, watched := watchedChange(opts.WatchAnnotations, ownMarkers, oldUns, newUns)
+					queued := true
+					if watched || !cmp.Equal(oldUns.Object["spec"], newUns.Object["spec"]) {
+						c.queueChange(queue, item)
+					} else {
+						queued = c.queueOnce(queue, item, HighPriority)
+					}
+					if queued {
 						log.WithValues(
 							"kind", item.ObjectRef.Kind,
 							"apiVersion", item.ObjectRef.APIVersion,
@@ -668,79 +676,31 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 						// Generally this is a pending delete event, where the resource has a deletion timestamp but was not effectively deleted yet.
 						// We want to process these events as soon as possible, so we add the event with high priority.
 						// This is a user event, so we want to process it quickly.
-						queue.AddWithOpts(priorityqueue.AddOpts{
-							RateLimited: false,
-							Priority:    HighPriority,
-						}, item)
 					}
 					return
 				}
 
-				if len(opts.WatchAnnotations) > 0 {
-					// Check if any of the annotations we are watching have changed
-					for _, event := range opts.WatchAnnotations {
-						oldValue, oldExists := oldUns.GetAnnotations()[event.Annotation]
-						newValue, newExists := newUns.GetAnnotations()[event.Annotation]
-
-						// THE RUNTIME'S OWN MARKER WRITES QUEUE NOTHING. external-create-pending/-succeeded/
-						// -failed are judged annotations, so a person's edit of them is watched, but the
-						// runtime also writes them on every create attempt, and an annotation event is
-						// queued unrate-limited: each attempt's marker write would become an immediate
-						// Observe, which sees the resource not yet visible and queues a second Create,
-						// ahead of the confirmation Observe and the error backoff. The runtime records
-						// every marker value before it writes it (noteOwnMarkers); an update whose new
-						// value is exactly that recorded value is its own write and is skipped. A removal
-						// (a person clearing the marker, or the runtime's own clear), a changed value and
-						// a value the runtime did not write all still trigger, as before.
-						if newExists && isOwnMarkerKey(event.Annotation) {
-							if v, ok := ownMarkers.Load(markerKey(newUns, event.Annotation)); ok && v == newValue {
-								continue
-							}
-						}
-
-						deletedCondition := !newExists && oldExists
-						createdCondition := newExists && !oldExists
-						changedCondition := oldExists && newExists && !cmp.Equal(oldValue, newValue)
-						anyConditions := deletedCondition || createdCondition || changedCondition
-
-						trigger := false
-						action := event.OnAction
-						if action == ctrlevent.OnDelete && deletedCondition ||
-							action == ctrlevent.OnCreate && createdCondition ||
-							action == ctrlevent.OnChange && changedCondition ||
-							action == ctrlevent.OnAny && anyConditions {
-							trigger = true
-						}
-						if trigger {
-							item := ctrlevent.Event{
-								EventType: event.EventType,
-								ObjectRef: objectref.ObjectRef{
-									APIVersion: newUns.GetAPIVersion(),
-									Kind:       newUns.GetKind(),
-									Name:       newUns.GetName(),
-									Namespace:  newUns.GetNamespace(),
-								},
-								QueuedAt: time.Now(),
-							}
-
-							log.WithValues(
-								"kind", item.ObjectRef.Kind,
-								"apiVersion", item.ObjectRef.APIVersion,
-								"name", item.ObjectRef.Name,
-								"namespace", item.ObjectRef.Namespace,
-								"queuedAt", item.QueuedAt,
-							).Debug("Adding event to queue for annotation change", "priority", NormalPriority, "eventType", event.EventType, "annotation", event.Annotation)
-							// Generally a user event, occurs when a user changes an annotation we are watching. We want to process these events as soon as possible, so we add them to the front of the queue.
-							// We use normal priority because these are user events that should be processed quickly, but they are not as urgent as create or delete events.
-							// This is a user event, so we want to process it quickly.
-							queue.AddWithOpts(priorityqueue.AddOpts{
-								RateLimited: false,
-								Priority:    NormalPriority,
-							}, item)
-
-							return
-						}
+				if event, ok := watchedChange(opts.WatchAnnotations, ownMarkers, oldUns, newUns); ok {
+					item := ctrlevent.Event{
+						EventType: event.EventType,
+						ObjectRef: objectref.ObjectRef{
+							APIVersion: newUns.GetAPIVersion(),
+							Kind:       newUns.GetKind(),
+							Name:       newUns.GetName(),
+							Namespace:  newUns.GetNamespace(),
+						},
+						QueuedAt: time.Now(),
 					}
+					// A user event, like a changed spec.
+					done := c.queueChange(queue, item)
+					log.WithValues(
+						"kind", item.ObjectRef.Kind,
+						"apiVersion", item.ObjectRef.APIVersion,
+						"name", item.ObjectRef.Name,
+						"namespace", item.ObjectRef.Namespace,
+						"queuedAt", item.QueuedAt,
+					).Debug("Adding event to queue for annotation change", "priority", HighPriority, "eventType", event.EventType, "annotation", event.Annotation, "queue", done)
+					return
 				}
 
 				// Check if ResourceVersion changed to distinguish between:
@@ -777,21 +737,14 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 						QueuedAt: time.Now(),
 					}
 
-					dig := ctrlevent.DigestForEvent(item)
-
-					if _, loaded := items.LoadOrStore(dig, markOf(item)); !loaded {
-						log.WithValues(
-							"kind", item.ObjectRef.Kind,
-							"apiVersion", item.ObjectRef.APIVersion,
-							"name", item.ObjectRef.Name,
-							"namespace", item.ObjectRef.Namespace,
-							"queuedAt", item.QueuedAt,
-						).Debug("Adding Update event to queue (spec changed)", "priority", HighPriority)
-						queue.AddWithOpts(priorityqueue.AddOpts{
-							RateLimited: false,
-							Priority:    HighPriority,
-						}, item)
-					}
+					done := c.queueChange(queue, item)
+					log.WithValues(
+						"kind", item.ObjectRef.Kind,
+						"apiVersion", item.ObjectRef.APIVersion,
+						"name", item.ObjectRef.Name,
+						"namespace", item.ObjectRef.Namespace,
+						"queuedAt", item.QueuedAt,
+					).Debug("Adding Update event to queue (spec changed)", "priority", HighPriority, "queue", done)
 				} else if oldResourceVersion == newResourceVersion {
 					// Periodic resync from informer - ResourceVersion unchanged
 					item := ctrlevent.Event{
@@ -805,9 +758,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 						QueuedAt: time.Now(),
 					}
 
-					dig := ctrlevent.DigestForEvent(item)
-
-					if _, loaded := items.LoadOrStore(dig, markOf(item)); !loaded {
+					if c.queueOnce(queue, item, LowPriority) {
 						log.WithValues(
 							"kind", item.ObjectRef.Kind,
 							"apiVersion", item.ObjectRef.APIVersion,
@@ -815,10 +766,6 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 							"namespace", item.ObjectRef.Namespace,
 							"queuedAt", item.QueuedAt,
 						).Debug("Adding Observe event to queue (periodic resync)", "priority", LowPriority)
-						queue.AddWithOpts(priorityqueue.AddOpts{
-							RateLimited: false,
-							Priority:    LowPriority,
-						}, item)
 					}
 				} else {
 					// ResourceVersion changed but spec didn't - this is a status-only update from the controller itself
@@ -902,7 +849,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 
 	wireSaturationMetrics(opts.Metrics, opts.RateLimitGovernor)
 
-	c := &Controller{
+	c = &Controller{
 		dynamicClient:           opts.Client,
 		gvr:                     opts.GVR,
 		items:                   items,
@@ -931,6 +878,41 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 	}
 	c.objects.onReplace = c.moveMark
 	return c, nil
+}
+
+// watchedChange returns the first of the watched annotation events that the update from old to new triggers.
+func watchedChange(events ctrlevent.AnnotationEvents, ownMarkers *sync.Map, oldUns, newUns *unstructured.Unstructured) (ctrlevent.AnnotationEvent, bool) {
+	for _, event := range events {
+		oldValue, oldExists := oldUns.GetAnnotations()[event.Annotation]
+		newValue, newExists := newUns.GetAnnotations()[event.Annotation]
+
+		// THE RUNTIME'S OWN MARKER WRITES QUEUE NOTHING. external-create-pending/-succeeded/
+		// -failed are judged annotations, so a person's edit of them is watched, but the
+		// runtime also writes them on every create attempt, and an annotation event is
+		// queued unrate-limited: each attempt's marker write would become an immediate
+		// Observe, which sees the resource not yet visible and queues a second Create,
+		// ahead of the confirmation Observe and the error backoff. The runtime records
+		// every marker value before it writes it (noteOwnMarkers); an update whose new
+		// value is exactly that recorded value is its own write and is skipped. A removal
+		// (a person clearing the marker, or the runtime's own clear), a changed value and
+		// a value the runtime did not write all still trigger, as before.
+		if newExists && isOwnMarkerKey(event.Annotation) {
+			if v, ok := ownMarkers.Load(markerKey(newUns, event.Annotation)); ok && v == newValue {
+				continue
+			}
+		}
+
+		deleted := !newExists && oldExists
+		created := newExists && !oldExists
+		changed := oldExists && newExists && oldValue != newValue
+		if event.OnAction == ctrlevent.OnDelete && deleted ||
+			event.OnAction == ctrlevent.OnCreate && created ||
+			event.OnAction == ctrlevent.OnChange && changed ||
+			event.OnAction == ctrlevent.OnAny && (deleted || created || changed) {
+			return event, true
+		}
+	}
+	return ctrlevent.AnnotationEvent{}, false
 }
 
 func (c *Controller) SetExternalClient(ec ExternalClient) {

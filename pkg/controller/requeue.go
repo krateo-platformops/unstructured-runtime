@@ -17,8 +17,8 @@ import (
 //   - requeues after max(after, MinRecheckAfter), like a handler's RecheckAfter: not rate-limited,
 //     and not counted toward NumRequeues, so it never spends the retry budget and never grows the
 //     item's backoff (the pass counts as deferred, not failed);
-//   - leaves the digest dedup as it is for any requeue: an event that arrives while the requeue waits
-//     is absorbed by it.
+//   - drops a periodic look that arrives while the requeue waits. A change of the object (its spec, a
+//     watched annotation) ends the wait, a limited number of times in a row (mayEndPause).
 //
 // cause is wrapped, so errors.Is and errors.As see it, and it is what the Info line prints.
 //
