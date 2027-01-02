@@ -609,6 +609,10 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		return nil
 	}
 
+	// Events name an object; another one can take the name while this pass runs. What the pass decides from
+	// el it does only to the object with this UID (startOver).
+	uid := el.GetUID()
+
 	// The reconcile root (#77, plumbing tracecontext, provider-runtime's D8). Every pass is a NEW
 	// root, linked to el's krateo.io/traceparent when it carries one; only the first act for a new
 	// value joins the upstream trace (beginAct around Create/Update/Delete, or the handler's
@@ -1104,6 +1108,9 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			if ferr != nil {
 				return ferr
 			}
+			if fresh.GetUID() != uid {
+				return startOver() // what was observed belongs to an object that is gone
+			}
 			mutate(fresh)
 			updated, uerr := tools.Update(ctx, fresh, tools.UpdateOptions{
 				Pluralizer:    c.pluralizer,
@@ -1115,6 +1122,10 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 			el = updated
 			return nil
 		}); rerr != nil {
+			if isRequeueAfter(rerr) {
+				lg.Info("Another object has taken the name; starting over with it")
+				return rerr
+			}
 			lg.Error(rerr, "Cannot reconcile external-create annotations after incomplete create")
 			c.recordEvent(el, event.Warning(reasonCannotUpdateManaged, actionProcessEvent, rerr))
 			return rerr
@@ -1216,6 +1227,15 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		evt.EventType = ctrlevent.Observe
 	}
 
+	// A DELETE EVENT FOR AN OBJECT WITHOUT A DELETIONTIMESTAMP RUNS AS AN OBSERVE. Events carry a name, so one can
+	// outlive its object (the informer queues a Delete also for an object that has just gone). It decides nothing
+	// about the object of that name now. A deletionTimestamp is never taken back, so the object as it is decides;
+	// its own deletion queues another event, also while this pass runs (UpdateFunc).
+	if evt.EventType == ctrlevent.Delete && !meta.WasDeleted(el) {
+		lg.Info("Dispatching the Delete as Observe: the object is not being deleted, the event is for an earlier one of the same name")
+		evt.EventType = ctrlevent.Observe
+	}
+
 	lg.Debug("Start processing")
 	switch evt.EventType {
 	case ctrlevent.Create:
@@ -1251,7 +1271,7 @@ func (c *Controller) processItem(ctx context.Context, obj interface{}) (err erro
 		c.recordMetric(evt, "update", err)
 		return err
 	case ctrlevent.Delete:
-		err = c.handleDelete(ctx, evt.ObjectRef)
+		err = c.handleDelete(ctx, evt.ObjectRef, uid)
 		c.recordMetric(evt, "delete", err)
 		return err
 	default:
@@ -2224,7 +2244,13 @@ func (c *Controller) handleUpdate(ctx context.Context, ref objectref.ObjectRef) 
 	return nil
 }
 
-func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef) error {
+// startOver ends a pass whose object is not the one it decided about: the same event runs again at once and
+// decides from the object as it is then. Not a failure, so it costs no retry.
+func startOver() error { return &requeueAfter{priority: HighPriority} }
+
+// handleDelete deletes the external resource of the object with the given UID, the one processItem decided
+// about, and releases it. It acts on no other object that has taken the name.
+func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef, uid types.UID) error {
 	log := contextutils.Logger(ctx).WithValues("event", "delete").WithValues("traceId", contextutils.TraceId(ctx, false))
 	if c.externalClient == nil {
 		log.Warn("No event handler registered.")
@@ -2235,6 +2261,11 @@ func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef) 
 	if err != nil {
 		log.Error(err, "Cannot fetch managed resource")
 		return err
+	}
+	// The policy is read again because the create recovery can lie between processItem's answer and here.
+	if el.GetUID() != uid || !meta.WasDeleted(el) || !decisionFor(ctx, el).May(managementpolicy.Delete) {
+		log.Info("Not deleting: the object is not the one this pass decided about; starting over")
+		return startOver()
 	}
 	start := time.Now()
 	// #77: the marker due before the first act, then the joined act step (only for a new
@@ -2288,6 +2319,10 @@ func (c *Controller) handleDelete(ctx context.Context, ref objectref.ObjectRef) 
 	if err != nil {
 		log.Error(err, "Cannot fetch managed resource")
 		return err
+	}
+	if el.GetUID() != uid {
+		log.Info("The deleted object is gone and another one has its name; nothing is written to it, starting over")
+		return startOver()
 	}
 
 	err = setConditions(el, condition.Deleting(), condition.ReconcileSuccess())

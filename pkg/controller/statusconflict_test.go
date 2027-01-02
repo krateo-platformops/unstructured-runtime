@@ -11,6 +11,7 @@ import (
 	"github.com/krateo-platformops/unstructured-runtime/pkg/tools"
 	"github.com/krateo-platformops/unstructured-runtime/pkg/tools/unstructured/condition"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -123,7 +124,18 @@ func TestHandlers_StatusConflictRecordsNothingInCreateUpdateDelete(t *testing.T)
 	}{
 		{"Create", func(c *Controller, ctx context.Context, r objectref.ObjectRef) error { return c.handleCreate(ctx, r) }},
 		{"Update", func(c *Controller, ctx context.Context, r objectref.ObjectRef) error { return c.handleUpdate(ctx, r) }},
-		{"Delete", func(c *Controller, ctx context.Context, r objectref.ObjectRef) error { return c.handleDelete(ctx, r) }},
+		{"Delete", func(c *Controller, ctx context.Context, r objectref.ObjectRef) error {
+			res := c.dynamicClient.Resource(c.gvr).Namespace(r.Namespace)
+			el, err := res.Get(ctx, r.Name, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			deleting(el)
+			if _, err := res.Update(ctx, el, metav1.UpdateOptions{}); err != nil {
+				return err
+			}
+			return c.handleDelete(ctx, r, el.GetUID())
+		}},
 	} {
 		t.Run(tc.name+": conflict records nothing", func(t *testing.T) {
 			ctrl, evt, opts := gateController(t, nil, &conflictEverywhere{err: fmt.Errorf("x: %w", tools.ErrStatusConflict)})

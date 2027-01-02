@@ -388,6 +388,7 @@ func TestHandleDelete_SuccessAndFailure_FinalizersAndConditions(t *testing.T) {
 	require.NoError(t, err)
 
 	obj := createTestUnstructured("delete-1", opts.Namespace)
+	deleting(obj)
 	// ensure it has the finalizer to be removed on success
 	obj.SetFinalizers([]string{finalizerName})
 	_, err = opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).Create(context.TODO(), obj, metav1.CreateOptions{})
@@ -396,24 +397,49 @@ func TestHandleDelete_SuccessAndFailure_FinalizersAndConditions(t *testing.T) {
 
 	// Delete error: expect error returned and condition set
 	ctrl.SetExternalClient(&fakeExternalClient{DeleteErr: errors.New("delete fail")})
-	err = ctrl.handleDelete(context.TODO(), ref)
+	err = ctrl.handleDelete(context.TODO(), ref, obj.GetUID())
 	require.Error(t, err)
 
 	// Delete success: finalizers should be cleared and no error
 	// recreate object
 	obj2 := createTestUnstructured("delete-2", opts.Namespace)
+	deleting(obj2)
 	obj2.SetFinalizers([]string{finalizerName})
 	_, err = opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).Create(context.TODO(), obj2, metav1.CreateOptions{})
 	require.NoError(t, err)
 	ref2 := objectref.ObjectRef{APIVersion: obj2.GetAPIVersion(), Kind: obj2.GetKind(), Name: obj2.GetName(), Namespace: obj2.GetNamespace()}
 
 	ctrl.SetExternalClient(&fakeExternalClient{DeleteErr: nil})
-	err = ctrl.handleDelete(context.TODO(), ref2)
+	err = ctrl.handleDelete(context.TODO(), ref2, obj2.GetUID())
 	require.NoError(t, err)
 
 	updated, err := opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).Get(context.TODO(), obj2.GetName(), metav1.GetOptions{})
 	require.NoError(t, err)
 	require.Empty(t, updated.GetFinalizers())
+}
+
+// handleDelete's own read decides: a living object, and any other than the one asked for, is left alone.
+func TestHandleDelete_OnlyTheObjectDecidedAbout(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		uid  string
+		e    []edit
+		want int
+	}{
+		{"living", "a", nil, 0},
+		{"another one", "b", []edit{deleting}, 0},
+		{"its external resource is to stay", "a", []edit{deleting, orphan}, 0},
+		{"the one asked for", "a", []edit{deleting}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := 0
+			ctrl, ev, opts := gateController(t, nil, &hookClient{del: func(*unstructured.Unstructured) error { n++; return nil }})
+			put(t, opts, ev.ObjectRef.Name, tc.uid, tc.e...)
+			err := ctrl.handleDelete(context.TODO(), ev.ObjectRef, "a")
+			require.Equal(t, tc.want, n)
+			require.Equal(t, tc.want == 0, isRequeueAfter(err), "%v", err)
+		})
+	}
 }
 
 func TestProcessItem_PausedAndExternalCreateIncomplete(t *testing.T) {

@@ -97,6 +97,19 @@ func (c *Controller) queueOnce(q priorityqueue.PriorityQueue[any], ev ctrlevent.
 	return true
 }
 
+// queueNew queues ev for an object the informer has just begun to hold. An event of the same type that waits or
+// runs by then is an earlier object's: its pass may already have found the name free, so it can't stand in for
+// this one.
+func (c *Controller) queueNew(q priorityqueue.PriorityQueue[any], ev ctrlevent.Event, priority int) {
+	c.marksMu.Lock()
+	defer c.marksMu.Unlock()
+	if !c.claimMark(ctrlevent.DigestForEvent(ev), ev) {
+		c.queueChangeLocked(q, ev)
+		return
+	}
+	q.AddWithOpts(priorityqueue.AddOpts{Priority: priority}, ev)
+}
+
 // queueChange queues ev for a changed object and returns what it did, for the log. Any number of changes
 // makes one pass: the waiting event's, or one more after the pass that runs.
 func (c *Controller) queueChange(q priorityqueue.PriorityQueue[any], ev ctrlevent.Event) string {

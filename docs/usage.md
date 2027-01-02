@@ -186,6 +186,8 @@ own error is still returned (same backoff) and its events still fire, e.g.
 `ExternalResourceAbsentUnderPolicy`. `ReconcilePaused` and `ReconcileDeferred` keep their reasons: no
 pass ran. Both reason literals are plumbing `managementpolicy`'s, shared with provider-runtime.
 
+**`Delete` is called only for an object that has a `deletionTimestamp`**, and with the object it was asked for.
+
 **Deleting an object whose external resource is already absent** still calls the handler's
 `Delete` whenever the policy allows delete (the `deleting-absent` rows of the table), so the
 handler, which alone can tell "verified gone" from "could not determine", decides when the

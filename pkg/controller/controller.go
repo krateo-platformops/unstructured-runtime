@@ -615,18 +615,17 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 					priority = LowPriority //These are events that are already being processed, so we can lower the priority
 				}
 
-				if c.queueOnce(queue, item, priority) {
-					log.WithValues(
-						"kind", item.ObjectRef.Kind,
-						"apiVersion", item.ObjectRef.APIVersion,
-						"name", item.ObjectRef.Name,
-						"namespace", item.ObjectRef.Namespace,
-						"queuedAt", item.QueuedAt,
-					).Debug("Adding Observe event to queue", "priority", priority)
-					// Generally a user event, occurs when a user creates a resource or the resource is first seen
-					// by the controller. We want to process these events as soon as possible, so we add them to the front of the queue.
-					// However, if the resource has an annotation that indicates it is being processed, we lower the priority.
-				}
+				// Generally a user event, occurs when a user creates a resource or the resource is first seen
+				// by the controller. We want to process these events as soon as possible, so we add them to the front of the queue.
+				// However, if the resource has an annotation that indicates it is being processed, we lower the priority.
+				c.queueNew(queue, item, priority)
+				log.WithValues(
+					"kind", item.ObjectRef.Kind,
+					"apiVersion", item.ObjectRef.APIVersion,
+					"name", item.ObjectRef.Name,
+					"namespace", item.ObjectRef.Namespace,
+					"queuedAt", item.QueuedAt,
+				).Debug("Adding Observe event to queue", "priority", priority)
 			},
 			UpdateFunc: func(old, new interface{}) {
 				log := opts.Logger
@@ -658,9 +657,12 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 
 					// A deletion waits like any other event of its type, but what a person changes while it
 					// retries (a policy, a credential) is acted on at once.
+					// The request itself is such a change: a Delete event that still waits or runs then
+					// belongs to an earlier object of this name, and must not stand in for this one.
+					requested := !meta.WasDeleted(oldUns) || oldUns.GetUID() != newUns.GetUID()
 					_, watched := watchedChange(opts.WatchAnnotations, ownMarkers, oldUns, newUns)
 					queued := true
-					if watched || !cmp.Equal(oldUns.Object["spec"], newUns.Object["spec"]) {
+					if requested || watched || !cmp.Equal(oldUns.Object["spec"], newUns.Object["spec"]) {
 						c.queueChange(queue, item)
 					} else {
 						queued = c.queueOnce(queue, item, HighPriority)

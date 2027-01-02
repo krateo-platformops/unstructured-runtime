@@ -150,6 +150,7 @@ func TestHandleDelete_FailurePutsTheDiagnosticOnReadyToo(t *testing.T) {
 	require.NoError(t, err)
 
 	obj := createTestUnstructured("ready-msg-del", opts.Namespace)
+	deleting(obj)
 	_, err = opts.Client.Resource(opts.GVR).Namespace(opts.Namespace).Create(context.TODO(), obj, metav1.CreateOptions{})
 	require.NoError(t, err)
 	ref := objectref.ObjectRef{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(),
@@ -158,7 +159,7 @@ func TestHandleDelete_FailurePutsTheDiagnosticOnReadyToo(t *testing.T) {
 	const boom = "delete failed: vendor returned 409 conflict: resource has dependents"
 	ctrl.SetExternalClient(&fakeExternalClient{DeleteErr: errors.New(boom)})
 
-	err = ctrl.handleDelete(context.TODO(), ref)
+	err = ctrl.handleDelete(context.TODO(), ref, obj.GetUID())
 	if err == nil {
 		t.Skip("handleDelete did not surface the delete error on this path; the message assertion " +
 			"below would be about a different branch than the one under test")
