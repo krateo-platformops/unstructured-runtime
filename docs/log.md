@@ -16,7 +16,9 @@ Curated history (newest first); release notes stay on the git tags.
   runs as an Observe, also one that a watched annotation or `ActionsEvent` maps to Delete. A pass that finds another
   UID than the one it began with writes nothing to it and starts over, and `PatchStatusConditions` refuses another
   UID with `ErrStatusConflict`. A deletion that is asked for while such an event waits or runs is handled at once,
-  and an object that appears while an earlier one's event waits or runs gets a look of its own.
+  and an object that appears while an earlier one's event waits or runs gets a look of its own. So does one that
+  replaced another while the watch was cut: the informer reports that as one update, which was ignored until the next
+  resync when the spec was the same.
   Handlers need no change.
 - **2027-01-02 — a change is handled before periodic looks**: a changed spec moves the event that waits for the
   object to the front of the queue, or asks for one more pass after the one that runs. It also ends the pause after a

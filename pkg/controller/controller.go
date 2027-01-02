@@ -577,6 +577,46 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 
 	var c *Controller // set below, before the informer runs
 
+	// appeared queues the first look at an object the informer has just begun to hold.
+	appeared := func(el *unstructured.Unstructured) {
+		log := opts.Logger
+		item := ctrlevent.Event{
+			EventType: opts.ActionsEvent.GetEventType(ctrlevent.CRCreated),
+			ObjectRef: objectref.ObjectRef{
+				APIVersion: el.GetAPIVersion(),
+				Kind:       el.GetKind(),
+				Name:       el.GetName(),
+				Namespace:  el.GetNamespace(),
+			},
+			QueuedAt: time.Now(),
+		}
+
+		// Checking if the object is already being processed
+		priority := NormalPriority
+		annotations := el.GetAnnotations()
+		if annotations == nil {
+			priority = NormalPriority
+		}
+		_, ok := annotations[meta.AnnotationKeyExternalCreateFailed]
+		_, ok_pending := annotations[meta.AnnotationKeyExternalCreatePending]
+		_, ok_succedeed := annotations[meta.AnnotationKeyExternalCreateSucceeded]
+		if ok || ok_pending || ok_succedeed {
+			priority = LowPriority //These are events that are already being processed, so we can lower the priority
+		}
+
+		// Generally a user event, occurs when a user creates a resource or the resource is first seen
+		// by the controller. We want to process these events as soon as possible, so we add them to the front of the queue.
+		// However, if the resource has an annotation that indicates it is being processed, we lower the priority.
+		c.queueNew(queue, item, priority)
+		log.WithValues(
+			"kind", item.ObjectRef.Kind,
+			"apiVersion", item.ObjectRef.APIVersion,
+			"name", item.ObjectRef.Name,
+			"namespace", item.ObjectRef.Namespace,
+			"queuedAt", item.QueuedAt,
+		).Debug("Adding Observe event to queue", "priority", priority)
+	}
+
 	_, informer := cache.NewInformerWithOptions(cache.InformerOptions{
 		ListerWatcher: lw,
 		ObjectType:    &unstructured.Unstructured{},
@@ -591,41 +631,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 					return
 				}
 
-				item := ctrlevent.Event{
-					EventType: opts.ActionsEvent.GetEventType(ctrlevent.CRCreated),
-					ObjectRef: objectref.ObjectRef{
-						APIVersion: el.GetAPIVersion(),
-						Kind:       el.GetKind(),
-						Name:       el.GetName(),
-						Namespace:  el.GetNamespace(),
-					},
-					QueuedAt: time.Now(),
-				}
-
-				// Checking if the object is already being processed
-				priority := NormalPriority
-				annotations := el.GetAnnotations()
-				if annotations == nil {
-					priority = NormalPriority
-				}
-				_, ok = annotations[meta.AnnotationKeyExternalCreateFailed]
-				_, ok_pending := annotations[meta.AnnotationKeyExternalCreatePending]
-				_, ok_succedeed := annotations[meta.AnnotationKeyExternalCreateSucceeded]
-				if ok || ok_pending || ok_succedeed {
-					priority = LowPriority //These are events that are already being processed, so we can lower the priority
-				}
-
-				// Generally a user event, occurs when a user creates a resource or the resource is first seen
-				// by the controller. We want to process these events as soon as possible, so we add them to the front of the queue.
-				// However, if the resource has an annotation that indicates it is being processed, we lower the priority.
-				c.queueNew(queue, item, priority)
-				log.WithValues(
-					"kind", item.ObjectRef.Kind,
-					"apiVersion", item.ObjectRef.APIVersion,
-					"name", item.ObjectRef.Name,
-					"namespace", item.ObjectRef.Namespace,
-					"queuedAt", item.QueuedAt,
-				).Debug("Adding Observe event to queue", "priority", priority)
+				appeared(el)
 			},
 			UpdateFunc: func(old, new interface{}) {
 				log := opts.Logger
@@ -639,6 +645,14 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 				if !ok {
 					log.Warn("Object is not an unstructured.")
 					return
+				}
+
+				// After a gap in the watch the informer reports the deletion of one object and the creation of the
+				// next one of its name as a single update. The old one is gone, so only its records are left to
+				// drop; the new one gets what any new object gets.
+				replaced := oldUns.GetUID() != newUns.GetUID()
+				if replaced {
+					forgetOwnMarkers(ownMarkers, oldUns)
 				}
 
 				if meta.WasDeleted(newUns) {
@@ -659,7 +673,7 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 					// retries (a policy, a credential) is acted on at once.
 					// The request itself is such a change: a Delete event that still waits or runs then
 					// belongs to an earlier object of this name, and must not stand in for this one.
-					requested := !meta.WasDeleted(oldUns) || oldUns.GetUID() != newUns.GetUID()
+					requested := !meta.WasDeleted(oldUns) || replaced
 					_, watched := watchedChange(opts.WatchAnnotations, ownMarkers, oldUns, newUns)
 					queued := true
 					if requested || watched || !cmp.Equal(oldUns.Object["spec"], newUns.Object["spec"]) {
@@ -679,6 +693,11 @@ func New(sid *shortid.Shortid, opts Options) (*Controller, error) {
 						// We want to process these events as soon as possible, so we add the event with high priority.
 						// This is a user event, so we want to process it quickly.
 					}
+					return
+				}
+
+				if replaced {
+					appeared(newUns)
 					return
 				}
 
