@@ -30,6 +30,11 @@ type PriorityQueue[T comparable] interface {
 	workqueue.TypedRateLimitingInterface[T]
 	AddWithOpts(o AddOpts, Items ...T)
 	GetWithPriority() (item T, priority int, shutdown bool)
+	// Raise gives a queued item at least this priority and keeps its delay. It reports whether the item is
+	// queued; an item that was handed out is not. Unlike AddWithOpts it never adds the item.
+	Raise(item T, priority int) bool
+	// TakeDelayed removes an item whose delay has not ended and reports whether there was one.
+	TakeDelayed(item T) bool
 }
 
 // Opts contains the options for a PriorityQueue.
@@ -194,6 +199,45 @@ func (w *priorityqueue[T]) AddWithOpts(o AddOpts, items ...T) {
 	if len(items) > 0 {
 		w.notifyItemOrWaiterAdded()
 	}
+}
+
+func (w *priorityqueue[T]) Raise(key T, priority int) bool {
+	w.lock.Lock()
+	defer w.lock.Unlock()
+
+	item, ok := w.items[key]
+	if !ok {
+		return false
+	}
+	if priority <= item.Priority {
+		return true
+	}
+	// The b-tree orders on the priority, so it cannot change in place.
+	w.queue.Delete(item)
+	if item.ReadyAt == nil {
+		w.metrics.updateDepthWithPriorityMetric(item.Priority, priority)
+	}
+	item.Priority = priority
+	// It joins the end of its new row.
+	item.AddedCounter = w.addedCounter
+	w.addedCounter++
+	w.queue.ReplaceOrInsert(item)
+	w.notifyItemOrWaiterAdded()
+	return true
+}
+
+func (w *priorityqueue[T]) TakeDelayed(key T) bool {
+	w.lock.Lock()
+	defer w.lock.Unlock()
+
+	item, ok := w.items[key]
+	if !ok || item.ReadyAt == nil {
+		return false
+	}
+	// The depth metric counts an item only once its delay has ended, so there is nothing to take back.
+	w.queue.Delete(item)
+	delete(w.items, key)
+	return true
 }
 
 func (w *priorityqueue[T]) notifyItemOrWaiterAdded() {

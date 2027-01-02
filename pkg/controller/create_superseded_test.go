@@ -83,7 +83,7 @@ func TestCreateEventQueuedAfterSuccessStillCreates(t *testing.T) {
 
 // REGRESSION GUARD (#191 review): the annotation watch must keep queuing a user's edit of a watched
 // annotation while a pass of the same event type for that object is in flight. A digest dedup there
-// (released only after processItem returns) would drop the edit until the next resync.
+// (released only after processItem returns) that forgot the edit would leave it until the next resync.
 func TestWatchedAnnotationEditDuringInFlightObserveRunsAnotherObserve(t *testing.T) {
 	obj := createTestUnstructured("inflight", "test-namespace")
 	opts := withRealResourceVersions(drainTestOptions([]runtime.Object{obj}, durPtr(-1)))
@@ -124,10 +124,14 @@ func TestWatchedAnnotationEditDuringInFlightObserveRunsAnotherObserve(t *testing
 	redundantEdit(t, opts, "inflight", func(o *unstructured.Unstructured) {
 		meta.AddAnnotations(o, map[string]string{meta.AnnotationKeyDeletionPolicy: "Orphan"})
 	})
-	// Let the informer deliver the edit while the pass is still in flight: it is queued once the
-	// watch has handled it, observable as a queued event.
-	require.Eventually(t, func() bool { return c.queue.Len() >= 1 }, 5*time.Second, 5*time.Millisecond,
-		"the edit made during the in-flight pass was not queued")
+	// Let the informer deliver the edit while the pass is still in flight: the running pass's mark
+	// then says that one more has to follow.
+	dig := ctrlevent.DigestForEvent(ctrlevent.Event{EventType: ctrlevent.Observe, ObjectRef: objectref.ObjectRef{
+		APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Name: obj.GetName(), Namespace: obj.GetNamespace()}})
+	require.Eventually(t, func() bool {
+		v, ok := c.items.Load(dig)
+		return ok && v.(queueMark).next != ctrlevent.Event{}
+	}, 5*time.Second, 5*time.Millisecond, "the edit made during the in-flight pass was not noted")
 	close(release)
 	require.Eventually(t, func() bool { return observes.Load() >= 2 }, 5*time.Second, 10*time.Millisecond,
 		"no second Observe ran after the in-flight pass: the edit waited for a resync")

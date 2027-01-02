@@ -16,7 +16,7 @@ import (
 	clientgowq "k8s.io/client-go/util/workqueue"
 )
 
-// #51. runWorker called queue.Forget UNCONDITIONALLY, immediately before handleErr reads
+// #51. runWorker called queue.Forget UNCONDITIONALLY, immediately before finishPass reads
 // NumRequeues — so the count was 0 on every pass, `0 >= maxRetries` was never true, and an
 // unprocessable event was retried forever with maxRetries configured and silently ignored.
 //
@@ -103,7 +103,7 @@ func TestFailingItemAccumulatesRequeuesOnTheDefaultLimiter(t *testing.T) {
 
 	require.GreaterOrEqual(t, got, 3,
 		"NumRequeues stayed at %d for a permanently failing item. runWorker Forgets the item "+
-			"before handleErr reads this count, so it is 0 on every pass — which makes "+
+			"before finishPass reads this count, so it is 0 on every pass — which makes "+
 			"`NumRequeues >= maxRetries` never true and the retry budget unenforceable (#51)", got)
 }
 

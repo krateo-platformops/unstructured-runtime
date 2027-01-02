@@ -82,7 +82,7 @@ func TestHandleErr_StatusConflictIsRequeuedWithoutSpendingBackoff(t *testing.T) 
 	require.GreaterOrEqual(t, before, ctrl.maxRetries, "setup: the item must be at maxRetries")
 	require.Zero(t, ctrl.queue.Len(), "the queue must start empty")
 
-	ctrl.handleErr(fmt.Errorf("wrapped: %w", tools.ErrStatusConflict), evt, NormalPriority)
+	ctrl.finishPass(fmt.Errorf("wrapped: %w", tools.ErrStatusConflict), evt, NormalPriority)
 
 	require.Equal(t, before, ctrl.queue.NumRequeues(evt), "a status conflict grew the item's backoff")
 	require.Eventually(t, func() bool { return ctrl.queue.Len() == 1 }, 3*statusConflictRequeue, 20*time.Millisecond,
@@ -93,7 +93,7 @@ func TestHandleErr_StatusConflictIsRequeuedWithoutSpendingBackoff(t *testing.T) 
 	for i := 0; i < opts2.MaxRetries; i++ {
 		opts2.GlobalRateLimiter.When(evt2)
 	}
-	ctrl2.handleErr(errors.New("a real failure"), evt2, NormalPriority)
+	ctrl2.finishPass(errors.New("a real failure"), evt2, NormalPriority)
 	require.Never(t, func() bool { return ctrl2.queue.Len() > 0 }, 300*time.Millisecond, 20*time.Millisecond,
 		"control: an ordinary failure at maxRetries was requeued, so the arm above shows nothing")
 }

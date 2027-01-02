@@ -63,7 +63,8 @@ The load-bearing packages:
   mapping).
 - **`pkg/controller/objectref`** — `ObjectRef{APIVersion, Kind, Name, Namespace}`.
 - **`pkg/controller/priorityqueue`** — the generic rate-limited priority queue
-  (`PriorityQueue[T]`, `AddOpts{After, RateLimited, Priority}`).
+  (`PriorityQueue[T]`, `AddOpts{After, RateLimited, Priority}`; `Raise` gives a queued item a higher
+  priority, `TakeDelayed` takes out one that waits for its time).
 
 ## Managed-resource helpers
 

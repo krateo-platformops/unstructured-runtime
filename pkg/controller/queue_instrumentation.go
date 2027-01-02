@@ -104,6 +104,20 @@ func (iq *InstrumentedQueue[T]) AddRateLimited(item T) {
 	iq.queue.AddRateLimited(item)
 }
 
+// Raise gives a queued item at least this priority.
+func (iq *InstrumentedQueue[T]) Raise(item T, priority int) bool {
+	return iq.queue.Raise(item, priority)
+}
+
+// TakeDelayed removes an item whose delay has not ended, and takes it out of the queue depth.
+func (iq *InstrumentedQueue[T]) TakeDelayed(item T) bool {
+	if !iq.queue.TakeDelayed(item) {
+		return false
+	}
+	iq.recordDequeueAt(item)
+	return true
+}
+
 // Get retrieves an item from the queue.
 func (iq *InstrumentedQueue[T]) Get() (item T, shutdown bool) {
 	item, shutdown = iq.queue.Get()

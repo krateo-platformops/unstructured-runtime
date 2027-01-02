@@ -50,7 +50,7 @@ func lostResponseRun(t *testing.T, client ExternalClient, passes int) *unstructu
 	evt := ctrlevent.Event{EventType: ctrlevent.Create, ObjectRef: objectref.ObjectRef{
 		APIVersion: created.GetAPIVersion(), Kind: created.GetKind(), Name: created.GetName(), Namespace: created.GetNamespace()}}
 	for i := 0; i < passes; i++ {
-		// The worker re-delivers the SAME Create event only while a pass returns an ERROR (handleErr
+		// The worker re-delivers the SAME Create event only while a pass returns an ERROR (finishPass
 		// requeues it); a pass that returns nil ends it. That redelivery is the path under test, so
 		// it is driven directly here, without the queue's backoff.
 		if err := ctrl.processItem(context.TODO(), evt); err == nil {
